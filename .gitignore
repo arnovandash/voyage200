@@ -9,3 +9,4 @@ resources/mame_rom/
 build/
 emulator/compile_commands.json
 .cache/
+__pycache__/
