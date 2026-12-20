@@ -7,3 +7,4 @@ resources/pedrom/pedrom/
 resources/mame_rom/
 *.rom
 build/
+emulator/compile_commands.json

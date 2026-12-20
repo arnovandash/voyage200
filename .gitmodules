@@ -1,0 +1,3 @@
+[submodule "emulator/third_party/Moira"]
+	path = emulator/third_party/Moira
+	url = https://github.com/dirkwhoffmann/Moira.git

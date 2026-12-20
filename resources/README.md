@@ -13,8 +13,8 @@ Reference material for the emulator and OS. Large third-party clones are gitigno
 - `mame_rom/v200.zip`: MAME `v200` ROM set, two full 4 MB flash images, both matching MAME's SHA1s:
   - `voyage200v209.rom` (AMS 2.09), SHA1 `818b919058ba3bd7d15604f11fff6740010d07fc`
   - `voyage200v310.rom` (AMS 3.10, 07/18/2005), SHA1 `39cdb9932f314ff792b1cc5e3fe041d98b9fd101`
-  - Layout: offset `0x0000` to `0xFFFF` TI boot code (flash `0x200000`), OS image at offset `0x12000` (flash `0x212000`).
-  - Use: boot block reference, and AMS as the hardest compatibility test for the emulator. TI copyright: never commit or publish. The legal long-term source is a dump of our own unit (TiLP over a link cable).
+  - Layout: OS image at offset `0x12000` (flash `0x212000`). The 64 KB boot sector holds **no real boot code**: only 288 bytes, a copy of the OS vector table at `0x000` (so the cold reset vector at `$200000` points straight into AMS at `$212188`) and a TiEmu-style hardware parameter block at `0x100` (hardware ID 8 = V200, revision 2). These images were built from OS upgrade files the way TiEmu's `images.c` does it. Real boot code needs a dump of our own unit.
+  - Use: AMS as the hardest compatibility test for the emulator. TI copyright: never commit or publish. The legal long-term source is a dump of our own unit (TiLP over a link cable).
 
 ## Reference clones (gitignored, `resources/reference/`)
 
