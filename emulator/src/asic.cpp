@@ -19,6 +19,16 @@ void Asic::reset()
     pending = 0;
     sleeping = false;
     keyIrqArmed = true;
+    elapsed = 0;
+    link.reset();
+}
+
+void Asic::refreshLinkIrq()
+{
+    bool on = link.irq();
+    bool was = pending & (1 << 4);
+    if (on && !was) raise(4);
+    if (!on) pending &= uint8_t(~(1 << 4));
 }
 
 int Asic::highestPending() const
@@ -40,7 +50,8 @@ void Asic::taken(int level)
     // levels 2 and 6 are acknowledged by writing $60001B / $60001A, but AMS's
     // ON wake handler never writes $60001A, so those writes are also honoured
     // but not required. Real deassert rule: open question.
-    pending &= uint8_t(~(1 << level));
+    // Level 4 (link) is level-sensitive: it stays until its cause is handled.
+    if (level != 4) pending &= uint8_t(~(1 << level));
 }
 
 int Asic::timerShift() const
@@ -85,6 +96,10 @@ void Asic::rtcTick(int64_t from, int64_t to)
 
 void Asic::advance(int64_t cycles)
 {
+    elapsed += cycles;
+    link.advance(elapsed);
+    refreshLinkIrq();
+
     if (osc2Enabled()) {
         osc2Cycles += cycles;
         int64_t t = ticksAt(osc2Cycles);
@@ -122,6 +137,8 @@ int64_t Asic::cyclesToNextEvent() const
     int64_t nextAi3 = ((rtcTicks >> 19) + 1) << 19;
     best = std::min(best, cyclesFor(nextAi3) - rtcCycles);
 
+    int64_t l = link.nextEvent(elapsed);
+    if (l >= 0) best = std::min(best, l);
     return std::max<int64_t>(best, 1);
 }
 
@@ -175,6 +192,11 @@ void Asic::setOnKey(bool down)
 uint8_t Asic::read(int block, uint32_t reg)
 {
     if (block == 1) {
+        if (reg >= 0x0C && reg <= 0x0F) {
+            uint8_t v = link.read(reg, elapsed);
+            refreshLinkIrq();
+            return v;
+        }
         switch (reg) {
             case 0x00: return uint8_t(io1[0x00] | 0x04);      // battery above trigger level
             case 0x17: return timerValue;
@@ -194,6 +216,11 @@ void Asic::write(int block, uint32_t reg, uint8_t val)
 {
     if (block == 1) {
         io1[reg] = val;
+        if (reg >= 0x0C && reg <= 0x0F) {
+            link.write(reg, val, elapsed);
+            refreshLinkIrq();
+            return;
+        }
         switch (reg) {
             case 0x05:   // OSC1 off until a wake interrupt
                 wakeLevels = uint8_t(((val & 0x1F) << 1) | 0x40);

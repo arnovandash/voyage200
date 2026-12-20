@@ -13,7 +13,7 @@
 //   1  OSC2/2^11 (256 Hz)
 //   2  keyboard, first unmasked press  (also acked by writing $60001B)
 //   3  OSC2/2^19 (1 Hz), $600015:2
-//   4  link port                        (not yet)
+//   4  link port (level-sensitive, see link.h)
 //   5  programmable timer $600017
 //   6  ON key press                     (also acked by writing $60001A)
 //   7  vector table write protection
@@ -21,6 +21,8 @@
 // handler never writes $60001A, so J89hw's "write to acknowledge" cannot be
 // the only way level 6 clears. The real deassert rule is an open question.
 #pragma once
+
+#include "link.h"
 
 #include <array>
 #include <cstdint>
@@ -64,6 +66,10 @@ public:
     uint64_t lcdFrames = 0;   // frame starts so far
 
     std::array<uint8_t, 32> io1 {}, io2 {};
+
+    Link link;
+    int64_t elapsed = 0;          // cycles since reset (link time base)
+    void refreshLinkIrq();
 
 private:
     // OSC2 domain (stops when $600015:1 clear)

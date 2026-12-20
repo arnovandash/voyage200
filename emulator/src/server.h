@@ -21,6 +21,9 @@
 //   load_os FILE                build a flash image from a .9xu/.v2u OS file and reset
 //   load_flash FILE             load a raw 4 MB flash image and reset
 //   save_flash FILE             write the flash image
+//   link SOCKET                 connect the link port to a VIRTUAL_LINK peer (link.h)
+//   linkbyte HEX                queue bytes for the calculator's byte engine
+//   linkstatus                  wires, pulls, byte counters, level 4 state
 //   reset                       cold reset (flash and RAM kept)
 //   log on|off                  I/O and exception log to the server's stdout
 //   quit                        stop the server

@@ -6,6 +6,7 @@
 // which is turned into a bootable flash image the way TiEmu does it.
 //
 // --serve SOCKET    headless control server on a Unix socket (see server.h)
+// --link SOCKET     VIRTUAL_LINK: connect the link port to a peer (see link.h)
 //
 // --seconds S      run S emulated seconds (default 30)
 // --trace N        disassemble the first N instructions (default 0)
@@ -57,6 +58,7 @@ int main(int argc, char **argv)
         else if (!std::strcmp(argv[i], "--quiet")) quiet = true;
         else if (!std::strcmp(argv[i], "--dasm")) i += 2;
         else if (!std::strcmp(argv[i], "--serve")) i += 1;
+        else if (!std::strcmp(argv[i], "--link")) i += 1;
         else { std::fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
     }
 
@@ -74,6 +76,13 @@ int main(int argc, char **argv)
         return 1;
     }
     m.reset();
+    for (int i = 2; i < argc; i++) {
+        if (!std::strcmp(argv[i], "--link") && i + 1 < argc) {
+            std::string e;
+            if (!m.bus.asic.link.connect(argv[i + 1], m.bus.asic.elapsed, e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 1; }
+            std::printf("link: connected to %s\n", argv[i + 1]);
+        }
+    }
     for (int i = 2; i < argc; i++) {
         if (!std::strcmp(argv[i], "--serve") && i + 1 < argc) {
             m.bus.traceIo = false;
@@ -133,6 +142,9 @@ int main(int argc, char **argv)
                 m.bus.asic.io1[0x15], m.bus.asic.io1[0x15] & 2 ? "on" : "off", m.bus.asic.io1[0x15] & 1 ? "on" : "off",
                 m.bus.asic.io1[0x1C], (m.bus.asic.io1[0x1C] & 0x3C) == 0x3C ? "off" : "on",
                 m.bus.asic.io2[0x1D], m.bus.asic.io2[0x1D] & 2 ? "on" : "off");
+    std::printf("link: %llu bytes sent, %llu received, %llu wire changes, %llu peer messages\n",
+                (unsigned long long)m.bus.asic.link.bytesSent, (unsigned long long)m.bus.asic.link.bytesReceived,
+                (unsigned long long)m.bus.asic.link.wireChanges, (unsigned long long)m.bus.asic.link.peerMessages);
     std::printf("flash: %u commands, %u word programs, %u block erases\n",
                 m.bus.flash.commands, m.bus.flash.programs, m.bus.flash.erases);
 

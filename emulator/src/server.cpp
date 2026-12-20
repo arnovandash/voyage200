@@ -216,6 +216,29 @@ std::string Server::handle(const std::string &line, bool &quit)
         if (!m.saveFlashImage(file)) return err("cannot write " + file);
         return "{\"ok\":true}";
     }
+    if (cmd == "link") {
+        std::string path; in >> path;
+        std::string e;
+        if (!m.bus.asic.link.connect(path, m.bus.asic.elapsed, e)) return err(e);
+        return "{\"ok\":true}";
+    }
+    if (cmd == "linkbyte") {          // put bytes into the calculator's receive queue (no peer needed)
+        std::string hex; in >> hex;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2)
+            m.bus.asic.link.injectByte(uint8_t(std::stoul(hex.substr(i, 2), nullptr, 16)));
+        m.bus.asic.refreshLinkIrq();
+        cpu.updateIrq();
+        return "{\"ok\":true}";
+    }
+    if (cmd == "linkstatus") {
+        auto &l = m.bus.asic.link;
+        std::ostringstream o;
+        o << "{\"ok\":true,\"connected\":" << (l.connected() ? "true" : "false")
+          << ",\"calc_pulls\":" << int(l.calcPulls()) << ",\"wires\":" << int(l.wires())
+          << ",\"bytes_sent\":" << l.bytesSent << ",\"bytes_received\":" << l.bytesReceived
+          << ",\"wire_changes\":" << l.wireChanges << ",\"irq\":" << (l.irq() ? "true" : "false") << "}";
+        return o.str();
+    }
     if (cmd == "reset") { m.reset(); return "{\"ok\":true," + status() + "}"; }
     if (cmd == "quit") { quit = true; return "{\"ok\":true}"; }
 

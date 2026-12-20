@@ -16,6 +16,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from v200ctl import V200  # noqa: E402
+from linkpeer import LinkPeer  # noqa: E402
 
 EMU = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/emu/v200emu")
 ROM = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "resources/mame_rom/voyage200v310.rom")
@@ -40,6 +41,13 @@ def start(image):
             break
         time.sleep(0.02)
     return proc, V200(sock)
+
+
+def run_program(emu, hexcode, addr=0x5E00):
+    path = os.path.join(tempfile.mkdtemp(), "prog.bin")
+    open(path, "wb").write(bytes.fromhex(hexcode))
+    emu.cmd(f"load {addr:X} {path}")
+    emu.cmd(f"exec {addr:X}")
 
 
 def stop(proc, emu):
@@ -77,6 +85,24 @@ row = px[64]
 check("display shows the F0F0 stripes", row[:16] == [1, 1, 1, 1, 0, 0, 0, 0] * 2, str(row[:16]))
 check("whole display filled", all(px[y][x] == (1 if x % 8 < 4 else 0) for y in range(128) for x in range(240)))
 
+# --- Link byte engine without a cable: the byte times out with an error ------
+#   13FC 008D 0060 000C   move.b #$8D,$60000C      ; engine on
+#   13FC 00AA 0060 000F   move.b #$AA,$60000F      ; send a byte
+#   1039 0060 000D        move.b $60000D,d0        ; status right after
+#   13C0 0000 5F00        move.b d0,$5F00
+#   1039 0060 000D  loop: move.b $60000D,d0
+#   0800 0007             btst   #7,d0             ; error yet?
+#   67F4                  beq    loop
+#   13C0 0000 5F01        move.b d0,$5F01
+#   60FE                  bra    *
+run_program(emu, "13FC008D0060000C" "13FC00AA0060000F" "1039" "0060000D" "13C000005F00"
+                 "10390060000D" "08000007" "67F4" "13C000005F01" "60FE")
+emu.cmd("run 1")
+st = emu.read(0x5F00, 2)
+check("unconnected link: TX buffer busy right after the write", not (st[0] & 0x40), f"{st[0]:02X}")
+check("unconnected link: byte times out with an error", st[1] & 0x80 and emu.cmd("status")["pc"] == "005E2E",
+      f"{st[1]:02X} pc {emu.cmd('status')['pc']}")
+
 # --- Grayscale: flip planes per LCD frame, 2 of 3 frames black ------------------
 full = "FF" * 3840
 empty = "00" * 3840
@@ -86,6 +112,42 @@ for f in range(24):
 g = emu.screen(gray=True)
 shades = {v for r in g for v in r}
 check("2-of-3 plane flipping averages to shade 8/12", shades == {8}, str(sorted(shades)))
+stop(proc, emu)
+
+# --- VIRTUAL_LINK: AMS answers a computer's ready check -------------------------
+class AckPeer(LinkPeer):
+    def on_wires(self, t, calc_pulls):
+        self.pulls = 2 if calc_pulls == 1 else 0     # answer a D0 pull on D1
+
+
+peer = AckPeer(os.path.join(tempfile.mkdtemp(prefix="v200l"), "l")).start()
+proc, emu = start(ROM)
+emu.cmd(f"link {peer.path}")
+emu.cmd("run 30")
+emu.cmd("press ENTER")
+emu.cmd("wait 1")
+peer.send_at(emu.cmd("status")["clock"] + 120000, bytes.fromhex("08680000"))   # RDY from a computer
+emu.cmd("run 1")
+r = bytes(peer.received)
+check("AMS answers RDY with an ACK from a V200", r[:2] == bytes.fromhex("8856") and len(r) == 4, r.hex())
+check("ACK status says ready (even)", len(r) == 4 and not (r[2] & 1), r.hex())
+
+# --- VIRTUAL_LINK: direct wire access, peer acknowledges on the other line -----
+#   13FC 00E0 0060 000C   move.b #$E0,$60000C      ; byte engine off
+#   13FC 0001 0060 000E   move.b #$01,$60000E      ; pull D0 (tip)
+#   1039 0060 000E        move.b $60000E,d0
+#   13C0 0000 5F00        move.b d0,$5F00
+#   13FC 0000 0060 000E   move.b #$00,$60000E      ; release
+#   1039 0060 000E        move.b $60000E,d0
+#   13C0 0000 5F01        move.b d0,$5F01
+#   60FE                  bra    *
+run_program(emu, "13FC00E00060000C" "13FC00010060000E" "10390060000E" "13C000005F00"
+                 "13FC00000060000E" "10390060000E" "13C000005F01" "60FE")
+emu.cmd("run 0.01")
+w = emu.read(0x5F00, 2)
+check("wire read sees our D0 pull and the peer's D1 answer ($0D)", w[0] == 0x0D, f"{w[0]:02X}")
+check("both wires high again after release", w[1] == 0x00, f"{w[1]:02X}")
+check("peer saw pull then release", [p for _, p in peer.wire_log][-2:] == [1, 0], str(peer.wire_log))
 stop(proc, emu)
 
 # --- PedroM from its .9xu OS file ----------------------------------------------
