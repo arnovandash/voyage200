@@ -6,3 +6,4 @@ resources/pedrom/pedrom/
 # TI ROM images (copyrighted, never commit)
 resources/mame_rom/
 *.rom
+build/
