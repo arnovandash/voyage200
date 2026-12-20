@@ -91,7 +91,6 @@ private:
     int timerShift() const;
     uint16_t rowMask() const { return uint16_t((io1[0x18] << 8 | io1[0x19]) & 0x3FF); }
     uint8_t keyboardColumns() const;
-    void checkKeyIrq();
     void osc2Tick(int64_t from, int64_t to);
     void rtcTick(int64_t from, int64_t to);
 };

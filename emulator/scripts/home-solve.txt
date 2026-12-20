@@ -1,0 +1,18 @@
+# Boot AMS, open Home, run a few calculations, screenshot.
+# ./build/emu/v200emu resources/mame_rom/voyage200v310.rom --quiet --script emulator/scripts/home-solve.txt
+wait 30
+shot build/desktop.png
+press ENTER           # Home is selected on the Apps desktop
+wait 1
+type solve(x^2=4,x)
+press ENTER
+wait 3
+type factor(x^3-1)
+press ENTER
+wait 3
+shot build/home-solve.png
+press 2ND ESC         # QUIT back to the desktop
+wait 1
+press F3              # F3 tab on the desktop
+wait 1
+shot build/desktop-f3.png

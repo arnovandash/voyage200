@@ -21,6 +21,9 @@ add_executable(v200emu
   src/main.cpp
   src/v200.cpp
   src/flash.cpp
-  src/asic.cpp)
-target_link_libraries(v200emu PRIVATE moira)
+  src/asic.cpp
+  src/lcd.cpp
+  src/script.cpp)
+find_package(ZLIB REQUIRED)
+target_link_libraries(v200emu PRIVATE moira ZLIB::ZLIB)
 target_compile_options(v200emu PRIVATE -Wall -Wextra)

@@ -8,10 +8,14 @@
 // --save-flash F   write the (possibly modified) flash image to F at exit
 // --save-ram F     write the 256 KB RAM to F at exit
 // --log-from S     start the I/O / exception log at emulated second S
+// --script FILE   run an input script first (see script.h), then --seconds more
+// --do "CMDS"      same, commands separated by ';'
+// --shot F.png     save the LCD as PNG at exit
 // --dasm HEX N     disassemble N instructions at address HEX and exit
 // --quiet          no I/O / exception log
 
 #include "v200.h"
+#include "script.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -28,16 +32,19 @@ int main(int argc, char **argv)
     const char *image = argv[1];
     double seconds = 30, onAt = -1, logFrom = -1;
     long traceN = 0;
-    const char *saveFlash = nullptr, *saveRam = nullptr;
-    bool quiet = false;
+    const char *saveFlash = nullptr, *saveRam = nullptr, *scriptFile = nullptr, *doText = nullptr, *shot = nullptr;
+    bool quiet = false, seconds_given = false;
     for (int i = 2; i < argc; i++) {
         auto arg = [&](const char *name) { return !std::strcmp(argv[i], name) && i + 1 < argc; };
-        if (arg("--seconds")) seconds = std::atof(argv[++i]);
+        if (arg("--seconds")) { seconds = std::atof(argv[++i]); seconds_given = true; }
         else if (arg("--trace")) traceN = std::atol(argv[++i]);
         else if (arg("--on-at")) onAt = std::atof(argv[++i]);
         else if (arg("--log-from")) logFrom = std::atof(argv[++i]);
         else if (arg("--save-flash")) saveFlash = argv[++i];
         else if (arg("--save-ram")) saveRam = argv[++i];
+        else if (arg("--script")) scriptFile = argv[++i];
+        else if (arg("--do")) doText = argv[++i];
+        else if (arg("--shot")) shot = argv[++i];
         else if (!std::strcmp(argv[i], "--quiet")) quiet = true;
         else if (!std::strcmp(argv[i], "--dasm")) i += 2;
         else { std::fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
@@ -61,10 +68,16 @@ int main(int argc, char **argv)
     std::printf("reset: SSP=$%08X PC=$%06X SR=$%04X\n\n", m.cpu.getSP(), m.cpu.getPC0(), m.cpu.getSR());
 
     const double hz = double(v200::Asic::OSC1_HZ);
-    const auto end = moira::i64(seconds * hz);
+    auto end = moira::i64(seconds * hz);
     const auto onDown = onAt >= 0 ? moira::i64(onAt * hz) : -1;
     const auto onUp = onAt >= 0 ? moira::i64((onAt + 0.1) * hz) : -1;
     long executed = 0;
+    if (scriptFile || doText) {
+        v200::Script script(m);
+        bool ok = scriptFile ? script.runFile(scriptFile) : script.runText(doText);
+        if (!ok) return 1;
+        end = m.cpu.getClock() + (seconds_given ? moira::i64(seconds * hz) : 0);
+    }
     while (m.cpu.getClock() < end) {
         auto c = m.cpu.getClock();
         if (logFrom >= 0 && !m.bus.traceIo && c >= moira::i64(logFrom * hz)) {
@@ -101,6 +114,7 @@ int main(int argc, char **argv)
     std::printf("flash: %u commands, %u word programs, %u block erases\n",
                 m.bus.flash.commands, m.bus.flash.programs, m.bus.flash.erases);
 
+    if (shot && m.savePng(shot)) std::printf("screenshot saved to %s\n", shot);
     if (saveRam) {
         if (FILE *f = std::fopen(saveRam, "wb")) {
             std::fwrite(m.bus.ram.data(), 1, m.bus.ram.size(), f);

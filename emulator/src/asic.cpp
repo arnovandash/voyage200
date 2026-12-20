@@ -139,22 +139,25 @@ uint8_t Asic::keyboardColumns() const
     return uint8_t(~down);
 }
 
-void Asic::checkKeyIrq()
-{
-    bool anyDown = keyboardColumns() != 0xFF;
-    if (anyDown && keyIrqArmed) {
-        keyIrqArmed = false;
-        if (!autoIntsInhibited()) raise(2);
-    }
-    if (!anyDown) keyIrqArmed = true;
-}
-
+// AI2 fires when the first key is pressed while its row is unmasked; it
+// re-arms only when every key is up again (J89hw: holding a key or pressing
+// a second one gives no new interrupt). Mask writes during scanning do not
+// trigger it.
 void Asic::setKey(int row, int col, bool down)
 {
     if (row < 0 || row >= 10 || col < 0 || col >= 8) return;
-    if (down) keyRows[row] |= uint8_t(1 << col);
-    else keyRows[row] &= uint8_t(~(1 << col));
-    checkKeyIrq();
+    if (down) {
+        keyRows[row] |= uint8_t(1 << col);
+        if (keyIrqArmed && !(rowMask() & (1 << row))) {
+            keyIrqArmed = false;
+            if (!autoIntsInhibited()) raise(2);
+        }
+    } else {
+        keyRows[row] &= uint8_t(~(1 << col));
+        bool anyDown = false;
+        for (auto r : keyRows) anyDown |= r != 0;
+        if (!anyDown) keyIrqArmed = true;
+    }
 }
 
 void Asic::setOnKey(bool down)
@@ -197,7 +200,6 @@ void Asic::write(int block, uint32_t reg, uint8_t val)
                 if (sleeping) sleeps++;
                 break;
             case 0x17: timerInit = timerValue = val; break;
-            case 0x18: case 0x19: checkKeyIrq(); break;
             case 0x1A: pending &= uint8_t(~(1 << 6)); break;   // ack ON
             case 0x1B: pending &= uint8_t(~(1 << 2)); break;   // ack keyboard
         }

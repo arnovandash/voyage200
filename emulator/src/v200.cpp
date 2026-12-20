@@ -73,6 +73,8 @@ void Bus::write16(u32 addr, u16 val)
         u32 a = addr % RAM_SIZE;
         ram[a] = u8(val >> 8);
         ram[a + 1] = u8(val);
+        lcd.snoop(a, u8(val >> 8), asic.io2[0x17]);
+        lcd.snoop(a + 1, u8(val), asic.io2[0x17]);
         return;
     }
     if (addr < FLASH_END) { flashWrite(addr, val); return; }
@@ -87,6 +89,7 @@ void Bus::write8(u32 addr, u8 val)
     if (addr < FLASH_BASE) {
         if (addr >= 0x1C0000) protectionAccess(addr, true);
         ram[addr % RAM_SIZE] = val;
+        lcd.snoop(addr % RAM_SIZE, val, asic.io2[0x17]);
         return;
     }
     // The 68000 drives a byte on both halves of the data bus; the x16 flash
@@ -224,6 +227,19 @@ void Machine::reset()
     bus.protection = true;
     bus.asic.reset();
     cpu.reset();
+}
+
+bool Machine::lcdBlank() const
+{
+    return !(bus.asic.io1[0x15] & 0x01) || !(bus.asic.io2[0x1D] & 0x02);
+}
+
+bool Machine::savePng(const std::string &path, int scale) const
+{
+    // Logical width $600012: (64-n)*2 bytes per row
+    int stride = (64 - (bus.asic.io1[0x12] & 0x3F)) * 2;
+    if (stride <= 0 || stride > 64) stride = 30;
+    return bus.lcd.savePng(path, stride, lcdBlank(), scale);
 }
 
 void Machine::step()

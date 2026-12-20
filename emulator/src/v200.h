@@ -12,6 +12,7 @@
 #include "Moira.h"
 #include "flash.h"
 #include "asic.h"
+#include "lcd.h"
 
 #include <array>
 #include <string>
@@ -38,6 +39,7 @@ struct Bus {
     std::vector<u8> ram = std::vector<u8>(RAM_SIZE, 0);
     Flash flash;
     Asic asic;
+    Lcd lcd;
 
     // "The Protection" (J89hw, stealth I/O). While enabled, flash writes to
     // $210000+ are filtered. Assumed enabled at reset; AMS disables it early.
@@ -127,6 +129,9 @@ public:
     // the CPU is asleep ($600005) or stopped (STOP).
     void step();
     moira::i64 idleCycles = 0;
+    double seconds() const { return double(cpu.getClock()) / double(Asic::OSC1_HZ); }
+    bool lcdBlank() const;
+    bool savePng(const std::string &path, int scale = 3) const;
 
     Bus bus;
     CPU cpu;
