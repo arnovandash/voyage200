@@ -7,6 +7,7 @@
 //   type TEXT          type characters (lowercase letters, digits, , ( ) / ^ * = + . - space)
 //   on                 press the ON key
 //   shot FILE.png      save the LCD as PNG
+//   grayshot FILE.png  save the LCD averaged over the last 12 frames (grayscale)
 //   ram FILE           save RAM
 //   set hold S         key hold time (default 0.08 s)
 //   set gap S          pause after a key (default 0.25 s)
@@ -29,12 +30,12 @@ public:
     bool runText(const std::string &text);   // false on error
     bool runFile(const std::string &path);
     void runFor(double seconds);
+    bool command(const std::string &line);   // one command
 
 private:
     Machine &m;
     double holdS = 0.08;
     double gapS = 0.25;
-    bool command(const std::string &line);
     bool pressKeys(const std::vector<std::string> &keys);
     void runUntil(moira::i64 clock);
 };

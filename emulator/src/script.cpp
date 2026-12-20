@@ -64,8 +64,8 @@ bool Script::command(const std::string &raw)
         runFor(holdS);
         m.bus.asic.setOnKey(false);
         runFor(gapS);
-    } else if (cmd == "shot") {
-        if (!m.savePng(rest)) { std::fprintf(stderr, "script: cannot write %s\n", rest.c_str()); return false; }
+    } else if (cmd == "shot" || cmd == "grayshot") {
+        if (!m.savePng(rest, 3, cmd == "grayshot")) { std::fprintf(stderr, "script: cannot write %s\n", rest.c_str()); return false; }
         std::printf("[%.2f s] screenshot %s\n", m.seconds(), rest.c_str());
     } else if (cmd == "ram") {
         std::ofstream f(rest, std::ios::binary);

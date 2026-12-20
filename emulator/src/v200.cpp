@@ -229,17 +229,21 @@ void Machine::reset()
     cpu.reset();
 }
 
-bool Machine::lcdBlank() const
+bool Bus::lcdBlank() const
 {
-    return !(bus.asic.io1[0x15] & 0x01) || !(bus.asic.io2[0x1D] & 0x02);
+    return !(asic.io1[0x15] & 0x01) || !(asic.io2[0x1D] & 0x02);
 }
 
-bool Machine::savePng(const std::string &path, int scale) const
+int Bus::lcdStride() const
 {
     // Logical width $600012: (64-n)*2 bytes per row
-    int stride = (64 - (bus.asic.io1[0x12] & 0x3F)) * 2;
-    if (stride <= 0 || stride > 64) stride = 30;
-    return bus.lcd.savePng(path, stride, lcdBlank(), scale);
+    int stride = (64 - (asic.io1[0x12] & 0x3F)) * 2;
+    return (stride <= 0 || stride > 64) ? 30 : stride;
+}
+
+bool Machine::savePng(const std::string &path, int scale, bool gray) const
+{
+    return bus.lcd.savePng(path, bus.lcdStride(), bus.lcdBlank(), scale, gray);
 }
 
 void Machine::step()

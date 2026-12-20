@@ -99,6 +99,7 @@ void Asic::advance(int64_t cycles)
     const int64_t frame = OSC1_HZ / LCD_FRAME_HZ;
     while (lcdCycles >= frame) {
         io2[0x1D] ^= 0x80;   // toggles at every frame start
+        lcdFrames++;
         lcdCycles -= frame;
     }
 

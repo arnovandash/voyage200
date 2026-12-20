@@ -61,6 +61,7 @@ public:
     // Statistics
     std::array<uint64_t, 8> raised {};
     uint64_t sleeps = 0;
+    uint64_t lcdFrames = 0;   // frame starts so far
 
     std::array<uint8_t, 32> io1 {}, io2 {};
 

@@ -1,5 +1,6 @@
 #include "lcd.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 #include <zlib.h>
@@ -20,7 +21,26 @@ static void chunk(std::vector<uint8_t> &png, const char *tag, const std::vector<
     put32(png, uint32_t(crc32(0, body.data(), uInt(body.size()))));
 }
 
-bool Lcd::savePng(const std::string &path, int strideBytes, bool blank, int scale) const
+void Lcd::frame(int strideBytes, bool blank)
+{
+    auto &h = history[size_t(historyPos)];
+    for (int y = 0; y < HEIGHT; y++)
+        for (int xb = 0; xb < WIDTH / 8; xb++) {
+            uint32_t i = uint32_t(y * strideBytes + xb);
+            h[size_t(y * 30 + xb)] = blank || i >= mem.size() ? 0 : mem[i];
+        }
+    historyPos = (historyPos + 1) % FRAMES;
+    frames++;
+}
+
+int Lcd::shade(int x, int y) const
+{
+    int n = 0;
+    for (const auto &h : history) n += (h[size_t(y * 30 + x / 8)] >> (7 - x % 8)) & 1;
+    return n;
+}
+
+bool Lcd::savePng(const std::string &path, int strideBytes, bool blank, int scale, bool gray) const
 {
     const uint8_t on[3] = { 0x22, 0x2A, 0x22 }, off[3] = { 0xB8, 0xC4, 0xA8 };
     const int w = WIDTH * scale, h = HEIGHT * scale;
@@ -30,7 +50,14 @@ bool Lcd::savePng(const std::string &path, int strideBytes, bool blank, int scal
     for (int y = 0; y < HEIGHT; y++) {
         std::vector<uint8_t> row;
         for (int x = 0; x < WIDTH; x++) {
-            const uint8_t *c = (!blank && pixel(x, y, strideBytes)) ? on : off;
+            uint8_t c[3];
+            if (gray) {
+                int n = shade(x, y);
+                for (int k = 0; k < 3; k++) c[k] = uint8_t(off[k] + (on[k] - off[k]) * n / FRAMES);
+            } else {
+                const uint8_t *src = (!blank && pixel(x, y, strideBytes)) ? on : off;
+                std::copy(src, src + 3, c);
+            }
             for (int s = 0; s < scale; s++) row.insert(row.end(), c, c + 3);
         }
         for (int s = 0; s < scale; s++) {

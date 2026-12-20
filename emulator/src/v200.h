@@ -60,6 +60,11 @@ struct Bus {
     void write8(u32 addr, u8 val);
     void write16(u32 addr, u16 val);
     u16 peek16(u32 addr) const;   // no side effects (disassembler, tools)
+    int lcdStride() const;
+    bool lcdBlank() const;
+    void sampleLcd() {            // catch up on LCD frame starts
+        while (lcd.frames < asic.lcdFrames) lcd.frame(lcdStride(), lcdBlank());
+    }
 
 private:
     u8 ioRead(int block, u32 reg);
@@ -77,7 +82,10 @@ public:
     explicit CPU(Bus &bus);
     u16 peek16(u32 addr) const { return bus.peek16(addr); }
     void updateIrq() { setIPL(u8(bus.asic.highestPending())); }
-    void advanceIdle(moira::i64 cycles) { clock += cycles; bus.asic.advance(cycles); updateIrq(); }
+    void advanceIdle(moira::i64 cycles) {
+        clock += cycles; bus.asic.advance(cycles); updateIrq();
+        if (bus.asic.lcdFrames != bus.lcd.frames) bus.sampleLcd();
+    }
 
 protected:
     u8 read8(u32 addr) const override { return bus.read8(addr); }
@@ -105,6 +113,7 @@ protected:
         Moira::sync(cycles);
         bus.asic.advance(cycles);
         updateIrq();
+        if (bus.asic.lcdFrames != bus.lcd.frames) bus.sampleLcd();
     }
 
     void willExecute(moira::M68kException exc, u16 vector) override;
@@ -130,8 +139,7 @@ public:
     void step();
     moira::i64 idleCycles = 0;
     double seconds() const { return double(cpu.getClock()) / double(Asic::OSC1_HZ); }
-    bool lcdBlank() const;
-    bool savePng(const std::string &path, int scale = 3) const;
+    bool savePng(const std::string &path, int scale = 3, bool gray = false) const;
 
     Bus bus;
     CPU cpu;

@@ -1,6 +1,11 @@
 // v200emu: TI Voyage 200 emulator (command-line runner).
 //
-//   v200emu <image.rom> [options]
+//   v200emu <image.rom | os.9xu | os.v2u> [options]
+//
+// The image is a raw 4 MB flash dump, or a TI OS upgrade file (.9xu/.v2u/.89u),
+// which is turned into a bootable flash image the way TiEmu does it.
+//
+// --serve SOCKET    headless control server on a Unix socket (see server.h)
 //
 // --seconds S      run S emulated seconds (default 30)
 // --trace N        disassemble the first N instructions (default 0)
@@ -16,6 +21,10 @@
 
 #include "v200.h"
 #include "script.h"
+#include "server.h"
+#include "osfile.h"
+
+#include <string>
 
 #include <cstdint>
 #include <cstdio>
@@ -47,17 +56,30 @@ int main(int argc, char **argv)
         else if (arg("--shot")) shot = argv[++i];
         else if (!std::strcmp(argv[i], "--quiet")) quiet = true;
         else if (!std::strcmp(argv[i], "--dasm")) i += 2;
+        else if (!std::strcmp(argv[i], "--serve")) i += 1;
         else { std::fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
     }
 
     v200::Machine m;
     m.bus.traceIo = !quiet && logFrom < 0;
-    if (!m.loadFlashImage(image)) {
+    std::string img = image;
+    auto ends = [&](const char *ext) { return img.size() > 4 && img.compare(img.size() - 4, 4, ext) == 0; };
+    if (ends(".9xu") || ends(".v2u") || ends(".89u") || ends(".tib")) {
+        v200::TiFlashFile os; std::string e;
+        if (!v200::readTiFlashFile(img, os, e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 1; }
+        m.bus.flash.data = v200::buildFlashImage(os.data);
+        std::printf("OS file: %s (device $%02X, type $%02X, %zu bytes)\n", os.name.c_str(), os.device, os.type, os.data.size());
+    } else if (!m.loadFlashImage(img)) {
         std::fprintf(stderr, "cannot load 4 MB flash image: %s\n", image);
         return 1;
     }
     m.reset();
     for (int i = 2; i < argc; i++) {
+        if (!std::strcmp(argv[i], "--serve") && i + 1 < argc) {
+            m.bus.traceIo = false;
+            v200::Server server(m);
+            return server.serve(argv[i + 1]);
+        }
         if (!std::strcmp(argv[i], "--dasm") && i + 2 < argc) {
             std::uint32_t a = std::uint32_t(std::strtoul(argv[i + 1], nullptr, 16));
             int n = std::atoi(argv[i + 2]);
