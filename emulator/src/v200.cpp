@@ -50,9 +50,24 @@ u8 Bus::read8(u32 addr)
     return 0xFF;
 }
 
+// $600001:2 write-protects $000000-$00011F (and $E00000+): the write is
+// dropped and level 7 is raised. AMS uses it to catch stack overflows.
+bool Bus::vectorProtected(u32 addr)
+{
+    if (!(asic.io1[0x01] & 0x04)) return false;
+    if (addr < 0x120 || addr >= 0xE00000) {
+        vectorWritesBlocked++;
+        asic.raise(7);
+        if (cpu) cpu->updateIrq();
+        return true;
+    }
+    return false;
+}
+
 void Bus::write16(u32 addr, u16 val)
 {
     addr &= 0xFFFFFE;
+    if (vectorProtected(addr)) return;
     if (addr < FLASH_BASE) {
         if (addr >= 0x1C0000) protectionAccess(addr, true);
         u32 a = addr % RAM_SIZE;
@@ -68,6 +83,7 @@ void Bus::write16(u32 addr, u16 val)
 void Bus::write8(u32 addr, u8 val)
 {
     addr &= 0xFFFFFF;
+    if (vectorProtected(addr)) return;
     if (addr < FLASH_BASE) {
         if (addr >= 0x1C0000) protectionAccess(addr, true);
         ram[addr % RAM_SIZE] = val;
@@ -123,23 +139,32 @@ void Bus::protectionAccess(u32 addr, bool write)
     }
 }
 
-// Ports are plain latches for now. Each port gets real behaviour as the OS
-// needs it; the trace shows which ones it touches and in what order.
+
 u8 Bus::ioRead(int block, u32 reg)
 {
-    auto &mem = block == 1 ? io1 : io2;
+    u8 val = asic.read(block, reg);
     auto &count = block == 1 ? io1Reads : io2Reads;
-    u8 val = mem[reg];
     if (count[reg]++ < 4) log("io read       ", (block == 1 ? IO1_BASE : IO2_BASE) + reg, val);
     return val;
 }
 
+// HW2: while the Protection is on, the RAM execution masks ($700000-7), the
+// flash execution limit ($700012) and $70001F are locked (J89hw).
+static bool lockedPort(u32 reg)
+{
+    return reg <= 0x07 || reg == 0x12 || reg == 0x13 || reg == 0x1F;
+}
+
 void Bus::ioWrite(int block, u32 reg, u8 val)
 {
-    auto &mem = block == 1 ? io1 : io2;
     auto &count = block == 1 ? io1Writes : io2Writes;
-    mem[reg] = val;
     if (count[reg]++ < 4) log("io write      ", (block == 1 ? IO1_BASE : IO2_BASE) + reg, val);
+    if (block == 2 && protection && lockedPort(reg)) {
+        lockedPortWrites++;
+        return;
+    }
+    asic.write(block, reg, val);
+    if (cpu) cpu->updateIrq();
 }
 
 void Bus::log(const char *what, u32 addr, u32 val)
@@ -159,15 +184,18 @@ CPU::CPU(Bus &b) : bus(b)
 
 void CPU::willExecute(moira::M68kException exc, u16 vector)
 {
-    if (!bus.traceIo) return;
+    if (!bus.traceIo || excCount[vector & 0xFF]++ >= 2) return;
     std::printf("  [exception] vector %u (type %d) at PC $%06X, clock %lld\n",
                 vector, int(exc), getPC0(), (long long)getClock());
 }
 
 void CPU::willInterrupt(u8 level)
 {
-    if (!bus.traceIo) return;
-    std::printf("  [interrupt] level %u at PC $%06X\n", level, getPC0());
+    irqTaken[level]++;
+    bus.asic.taken(level);
+    updateIrq();
+    if (bus.traceIo && irqTaken[level] <= 2)
+        std::printf("  [interrupt] level %u at PC $%06X, clock %lld\n", level, getPC0(), (long long)getClock());
 }
 
 Machine::Machine() : cpu(bus)
@@ -194,7 +222,20 @@ bool Machine::saveFlashImage(const std::string &path) const
 void Machine::reset()
 {
     bus.protection = true;
+    bus.asic.reset();
     cpu.reset();
+}
+
+void Machine::step()
+{
+    if (bus.asic.sleeping || cpu.isStopped()) {
+        auto d = bus.asic.cyclesToNextEvent();
+        idleCycles += d;
+        cpu.advanceIdle(d);
+        if (!bus.asic.sleeping && cpu.isStopped()) cpu.execute();   // let STOP see the IRQ
+        return;
+    }
+    cpu.execute();
 }
 
 } // namespace v200

@@ -1,76 +1,113 @@
-// v200emu: TI Voyage 200 emulator, milestone M0.
-// Loads a raw 4 MB flash image, resets the 68000 and traces execution.
+// v200emu: TI Voyage 200 emulator (command-line runner).
 //
-//   v200emu <image.rom> [instructions] [--trace N] [--save-flash out.rom] [--quiet]
+//   v200emu <image.rom> [options]
 //
-// --trace N        disassemble the first N instructions (default 40)
+// --seconds S      run S emulated seconds (default 30)
+// --trace N        disassemble the first N instructions (default 0)
+// --on-at S        press the ON key at emulated second S (held 0.1 s)
 // --save-flash F   write the (possibly modified) flash image to F at exit
 // --save-ram F     write the 256 KB RAM to F at exit
+// --log-from S     start the I/O / exception log at emulated second S
+// --dasm HEX N     disassemble N instructions at address HEX and exit
 // --quiet          no I/O / exception log
 
 #include "v200.h"
 
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-
-static bool m_quiet = false;
 
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <image.rom> [instructions] [--trace N] [--save-flash out.rom] [--save-ram out.bin] [--quiet]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <image.rom> [--seconds S] [--trace N] [--on-at S] "
+                             "[--save-flash F] [--save-ram F] [--quiet]\n", argv[0]);
         return 2;
     }
     const char *image = argv[1];
-    long steps = 200000;
-    long traceN = 40;
-    const char *saveFlash = nullptr;
-    const char *saveRam = nullptr;
+    double seconds = 30, onAt = -1, logFrom = -1;
+    long traceN = 0;
+    const char *saveFlash = nullptr, *saveRam = nullptr;
+    bool quiet = false;
     for (int i = 2; i < argc; i++) {
-        if (!std::strcmp(argv[i], "--trace") && i + 1 < argc) traceN = std::atol(argv[++i]);
-        else if (!std::strcmp(argv[i], "--save-flash") && i + 1 < argc) saveFlash = argv[++i];
-        else if (!std::strcmp(argv[i], "--save-ram") && i + 1 < argc) saveRam = argv[++i];
-        else if (!std::strcmp(argv[i], "--quiet")) m_quiet = true;
-        else steps = std::atol(argv[i]);
+        auto arg = [&](const char *name) { return !std::strcmp(argv[i], name) && i + 1 < argc; };
+        if (arg("--seconds")) seconds = std::atof(argv[++i]);
+        else if (arg("--trace")) traceN = std::atol(argv[++i]);
+        else if (arg("--on-at")) onAt = std::atof(argv[++i]);
+        else if (arg("--log-from")) logFrom = std::atof(argv[++i]);
+        else if (arg("--save-flash")) saveFlash = argv[++i];
+        else if (arg("--save-ram")) saveRam = argv[++i];
+        else if (!std::strcmp(argv[i], "--quiet")) quiet = true;
+        else if (!std::strcmp(argv[i], "--dasm")) i += 2;
+        else { std::fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
     }
 
     v200::Machine m;
-    m.bus.traceIo = !m_quiet;
+    m.bus.traceIo = !quiet && logFrom < 0;
     if (!m.loadFlashImage(image)) {
         std::fprintf(stderr, "cannot load 4 MB flash image: %s\n", image);
         return 1;
     }
     m.reset();
+    for (int i = 2; i < argc; i++) {
+        if (!std::strcmp(argv[i], "--dasm") && i + 2 < argc) {
+            std::uint32_t a = std::uint32_t(std::strtoul(argv[i + 1], nullptr, 16));
+            int n = std::atoi(argv[i + 2]);
+            for (int k = 0; k < n; k++) { int len = 0; auto line = m.cpu.disassemble("%p  %i", a, &len); std::printf("%s\n", line.c_str()); a += std::uint32_t(len); }
+            return 0;
+        }
+    }
     std::printf("reset: SSP=$%08X PC=$%06X SR=$%04X\n\n", m.cpu.getSP(), m.cpu.getPC0(), m.cpu.getSR());
 
-    for (long i = 0; i < steps; i++) {
-        if (i < traceN) {
-            auto line = m.cpu.disassemble("%p  %i", m.cpu.getPC0());
-            std::printf("%6ld  %s\n", i, line.c_str());
+    const double hz = double(v200::Asic::OSC1_HZ);
+    const auto end = moira::i64(seconds * hz);
+    const auto onDown = onAt >= 0 ? moira::i64(onAt * hz) : -1;
+    const auto onUp = onAt >= 0 ? moira::i64((onAt + 0.1) * hz) : -1;
+    long executed = 0;
+    while (m.cpu.getClock() < end) {
+        auto c = m.cpu.getClock();
+        if (logFrom >= 0 && !m.bus.traceIo && c >= moira::i64(logFrom * hz)) {
+            m.bus.traceIo = true;
+            m.bus.io1Reads.fill(0); m.bus.io1Writes.fill(0); m.bus.io2Reads.fill(0); m.bus.io2Writes.fill(0);
         }
-        m.cpu.execute();
+        if (onDown >= 0 && c >= onDown && c < onUp) m.bus.asic.setOnKey(true);
+        if (onUp >= 0 && c >= onUp) m.bus.asic.setOnKey(false);
+        if (executed < traceN) {
+            auto line = m.cpu.disassemble("%p  %i", m.cpu.getPC0());
+            std::printf("%6ld  %s\n", executed, line.c_str());
+        }
+        m.step();
+        executed++;
     }
 
-    std::printf("\nafter %ld instructions: PC=$%06X SR=$%04X SP=$%08X clock=%lld cycles (%.3f s at 12 MHz)\n",
-                steps, m.cpu.getPC0(), m.cpu.getSR(), m.cpu.getSP(),
-                (long long)m.cpu.getClock(), m.cpu.getClock() / 12e6);
+    auto clock = m.cpu.getClock();
+    std::printf("\nafter %.2f emulated s: PC=$%06X SR=$%04X SP=$%08X, %lld cycles, %.1f%% idle (asleep or STOP)\n",
+                clock / hz, m.cpu.getPC0(), m.cpu.getSR(), m.cpu.getSP(), (long long)clock,
+                100.0 * double(m.idleCycles) / double(clock));
+    std::printf("interrupts taken per level (raised):");
+    for (int l = 1; l <= 7; l++)
+        std::printf("  %d:%llu(%llu)", l, (unsigned long long)m.cpu.interruptsTaken()[l],
+                    (unsigned long long)m.bus.asic.raised[l]);
+    std::printf("\nsleeps ($600005): %llu, vector writes blocked: %u, locked port writes: %u\n",
+                (unsigned long long)m.bus.asic.sleeps, m.bus.vectorWritesBlocked, m.bus.lockedPortWrites);
     std::printf("unmapped accesses: %u, filtered flash writes: %u, Protection changes: %u (now %s)\n",
-                m.bus.unmappedAccesses, m.bus.filteredFlashWrites, m.bus.protectionChanges, m.bus.protection ? "on" : "off");
+                m.bus.unmappedAccesses, m.bus.filteredFlashWrites, m.bus.protectionChanges,
+                m.bus.protection ? "on" : "off");
+    std::printf("power: $600015=$%02X (OSC2 %s, LCD DMA %s), $60001C=$%02X (row sync %s), $70001D=$%02X (screen %s)\n",
+                m.bus.asic.io1[0x15], m.bus.asic.io1[0x15] & 2 ? "on" : "off", m.bus.asic.io1[0x15] & 1 ? "on" : "off",
+                m.bus.asic.io1[0x1C], (m.bus.asic.io1[0x1C] & 0x3C) == 0x3C ? "off" : "on",
+                m.bus.asic.io2[0x1D], m.bus.asic.io2[0x1D] & 2 ? "on" : "off");
     std::printf("flash: %u commands, %u word programs, %u block erases\n",
                 m.bus.flash.commands, m.bus.flash.programs, m.bus.flash.erases);
+
     if (saveRam) {
-        if (FILE *f = std::fopen(saveRam, "wb")) { std::fwrite(m.bus.ram.data(), 1, m.bus.ram.size(), f); std::fclose(f); std::printf("RAM saved to %s\n", saveRam); }
+        if (FILE *f = std::fopen(saveRam, "wb")) {
+            std::fwrite(m.bus.ram.data(), 1, m.bus.ram.size(), f);
+            std::fclose(f);
+            std::printf("RAM saved to %s\n", saveRam);
+        }
     }
     if (saveFlash && m.saveFlashImage(saveFlash)) std::printf("flash image saved to %s\n", saveFlash);
-    std::printf("\nnext 8 instructions at the stop point:\n");
-    std::uint32_t pc = m.cpu.getPC0();
-    for (int i = 0; i < 8; i++) {
-        int len = 0;
-        auto line = m.cpu.disassemble("%p  %i", pc, &len);
-        std::printf("  %s\n", line.c_str());
-        pc += len;
-    }
     return 0;
 }
