@@ -8,32 +8,119 @@ namespace v200 {
 // Bus
 // ---------------------------------------------------------------------------
 
+long long Bus::now() const { return cpu ? (long long)cpu->getClock() : 0; }
+u32 Bus::pc() const { return cpu ? cpu->getPC0() : 0; }
+
+static bool inIo(u32 addr, u32 base) { return (addr & ~0xFFFFu) == base; }
+
+u16 Bus::peek16(u32 addr) const
+{
+    addr &= 0xFFFFFE;
+    if (addr < FLASH_BASE) {
+        u32 a = addr % RAM_SIZE;
+        return u16(ram[a] << 8 | ram[a + 1]);
+    }
+    if (addr < FLASH_END) return flash.peek16(addr - FLASH_BASE);
+    return 0xFFFF;
+}
+
+u16 Bus::read16(u32 addr)
+{
+    addr &= 0xFFFFFE;
+    if (addr < FLASH_BASE) {
+        if (addr >= 0x1C0000) protectionAccess(addr, false);
+        u32 a = addr % RAM_SIZE;
+        return u16(ram[a] << 8 | ram[a + 1]);
+    }
+    if (addr < FLASH_END) return flash.read16(addr - FLASH_BASE, now());
+    return u16(read8(addr) << 8 | read8(addr + 1));
+}
+
 u8 Bus::read8(u32 addr)
 {
     addr &= 0xFFFFFF;
-    if (addr < 0x200000) return ram[addr % RAM_SIZE];
-    if (addr < 0x600000) return flash[addr - FLASH_BASE];
-    if ((addr & ~0xFFFFu) == IO1_BASE) return ioRead(1, addr & (IO_SIZE - 1));
-    if ((addr & ~0xFFFFu) == IO2_BASE) return ioRead(2, addr & (IO_SIZE - 1));
+    if (addr < FLASH_END) {
+        u16 w = read16(addr & ~1u);
+        return (addr & 1) ? u8(w) : u8(w >> 8);
+    }
+    if (inIo(addr, IO1_BASE)) return ioRead(1, addr & (IO_SIZE - 1));
+    if (inIo(addr, IO2_BASE)) return ioRead(2, addr & (IO_SIZE - 1));
     unmappedAccesses++;
     log("unmapped read ", addr, 0);
     return 0xFF;
 }
 
+void Bus::write16(u32 addr, u16 val)
+{
+    addr &= 0xFFFFFE;
+    if (addr < FLASH_BASE) {
+        if (addr >= 0x1C0000) protectionAccess(addr, true);
+        u32 a = addr % RAM_SIZE;
+        ram[a] = u8(val >> 8);
+        ram[a + 1] = u8(val);
+        return;
+    }
+    if (addr < FLASH_END) { flashWrite(addr, val); return; }
+    write8(addr, u8(val >> 8));
+    write8(addr + 1, u8(val));
+}
+
 void Bus::write8(u32 addr, u8 val)
 {
     addr &= 0xFFFFFF;
-    if (addr < 0x200000) { ram[addr % RAM_SIZE] = val; return; }
-    if (addr < 0x600000) {
-        // TODO(M1): flash command state machine (LH28F320, TiEmu flash.c).
-        flashWrites++;
-        log("flash write   ", addr, val);
+    if (addr < FLASH_BASE) {
+        if (addr >= 0x1C0000) protectionAccess(addr, true);
+        ram[addr % RAM_SIZE] = val;
         return;
     }
-    if ((addr & ~0xFFFFu) == IO1_BASE) { ioWrite(1, addr & (IO_SIZE - 1), val); return; }
-    if ((addr & ~0xFFFFu) == IO2_BASE) { ioWrite(2, addr & (IO_SIZE - 1), val); return; }
+    // The 68000 drives a byte on both halves of the data bus; the x16 flash
+    // has no byte enables, so it sees the byte replicated.
+    if (addr < FLASH_END) { flashWrite(addr & ~1u, u16(val << 8 | val)); return; }
+    if (inIo(addr, IO1_BASE)) { ioWrite(1, addr & (IO_SIZE - 1), val); return; }
+    if (inIo(addr, IO2_BASE)) { ioWrite(2, addr & (IO_SIZE - 1), val); return; }
     unmappedAccesses++;
     log("unmapped write", addr, val);
+}
+
+void Bus::flashWrite(u32 addr, u16 val)
+{
+    // The ASIC filters writes to the boot sector permanently, and to the rest
+    // of the flash while the Protection is enabled (J89hw).
+    if (addr < 0x210000 || protection) {
+        if (filteredFlashWrites++ < 4) log("flash write filtered", addr, val);
+        return;
+    }
+    flash.write16(addr - FLASH_BASE, val, now());
+}
+
+// Stealth I/O at $1C0000-$1FFFFF: a write disables the Protection, a read
+// enables it, but only when "authorized". On HW2 that means the CPU, in
+// supervisor mode and running from $200000-$20FFFF, $212000-$217FFF or
+// $21A000-$21FFFF, has just executed:
+//   nop ... nop, nop, move #$2700,sr, move.w d0,(a0)   (disable, write)
+//   nop ... nop, nop, move #$2700,sr, move.w (a0),d0   (enable, read)
+// J89hw notes this rule is probably stricter than the real hardware; we check
+// the instruction words leading up to the access.
+void Bus::protectionAccess(u32 addr, bool write)
+{
+    if (!cpu) return;
+    u32 p = cpu->getPC0();
+    bool authorizedRange = (p >= 0x200000 && p < 0x210000) ||
+                           (p >= 0x212000 && p < 0x218000) ||
+                           (p >= 0x21A000 && p < 0x220000);
+    if (!authorizedRange || !(cpu->getSR() & 0x2000)) return;
+
+    u16 expect = write ? 0x3080 : 0x3010;
+    if (peek16(p) != expect) return;
+    if (peek16(p - 4) != 0x46FC || peek16(p - 2) != 0x2700) return;
+    if (peek16(p - 6) != 0x4E71 || peek16(p - 8) != 0x4E71) return;
+
+    bool newState = !write;
+    if (newState != protection) {
+        protection = newState;
+        protectionChanges++;
+        log(write ? "Protection OFF" : "Protection ON ", addr, 0);
+    }
 }
 
 // Ports are plain latches for now. Each port gets real behaviour as the OS
@@ -58,8 +145,7 @@ void Bus::ioWrite(int block, u32 reg, u8 val)
 void Bus::log(const char *what, u32 addr, u32 val)
 {
     if (!traceIo) return;
-    std::printf("  [%s] $%06X = $%02X  (PC $%06X, clock %lld)\n", what, addr, val,
-                cpu ? cpu->getPC0() : 0, cpu ? (long long)cpu->getClock() : 0LL);
+    std::printf("  [%s] $%06X = $%02X  (PC $%06X, clock %lld)\n", what, addr, val, pc(), now());
 }
 
 // ---------------------------------------------------------------------------
@@ -73,12 +159,14 @@ CPU::CPU(Bus &b) : bus(b)
 
 void CPU::willExecute(moira::M68kException exc, u16 vector)
 {
+    if (!bus.traceIo) return;
     std::printf("  [exception] vector %u (type %d) at PC $%06X, clock %lld\n",
                 vector, int(exc), getPC0(), (long long)getClock());
 }
 
 void CPU::willInterrupt(u8 level)
 {
+    if (!bus.traceIo) return;
     std::printf("  [interrupt] level %u at PC $%06X\n", level, getPC0());
 }
 
@@ -91,12 +179,21 @@ bool Machine::loadFlashImage(const std::string &path)
 {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
-    f.read(reinterpret_cast<char *>(bus.flash.data()), FLASH_SIZE);
-    return f.gcount() == FLASH_SIZE;
+    f.read(reinterpret_cast<char *>(bus.flash.data.data()), Flash::SIZE);
+    return f.gcount() == Flash::SIZE;
+}
+
+bool Machine::saveFlashImage(const std::string &path) const
+{
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.write(reinterpret_cast<const char *>(bus.flash.data.data()), Flash::SIZE);
+    return bool(f);
 }
 
 void Machine::reset()
 {
+    bus.protection = true;
     cpu.reset();
 }
 
