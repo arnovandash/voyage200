@@ -1,0 +1,7 @@
+Filename	pedrom.zip (Download)
+Title	PedroM 0.83 (GNU GPL)
+Description	PedroM is a complete new Operating System (OS) for Ti-68k calculators. It does not use any code from Texas Instruments OS nor Advanced Math Software (AMS). There is plenty of RAM/Flash memory available. PedroM has a modified version of the PreOS core as built-in. It uses the latest version of PreOS. So you can natively run nostub programs, kernel programs (version 2, 3, 4 & 5), PPG and pack archives. By the way, it works on 92+/89 Hw1/2 and V200/89 Titanium (without usb support). It should be very stable, but you should test it on an emulator before replacing original TI OS to avoid misunderstanding of what PedroM does. It can be built with a CAS engine (command zs) which provides advanced (but incomplete) CAS capabilities (which can be better than AMS CAS in some aspects).
+Author	PpHd (patrick.pelissier@gmail.com)
+Category	TI-89 Operating Systems
+File Size	5,601,660 bytes
+File Date and Time	Tue Dec 26 17:42:27 2017

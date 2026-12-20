@@ -1,0 +1,8 @@
+# Third-party reference clones (large; see resources/README.md for sources and commits)
+resources/reference/
+# Extracted PedroM archive (re-extract from resources/pedrom/pedrom.zip)
+resources/pedrom/pedrom/
+.DS_Store
+# TI ROM images (copyrighted, never commit)
+resources/mame_rom/
+*.rom
