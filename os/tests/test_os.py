@@ -15,6 +15,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from v200ctl import V200  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "esp32/mock"))
+from c3mock import C3Mock  # noqa: E402
 
 EMU = os.path.join(ROOT, "build/emu/v200emu")
 ELF = os.path.join(ROOT, "build/os/v200os.elf")
@@ -68,7 +70,7 @@ emu = V200(sock)
 
 emu.cmd("run 1")
 s = screen(emu)
-check("boots to its banner", s[0].startswith("v200os 0.1 for the TI Voyage 200"), s[0])
+check("boots to its banner", s[0].startswith("v200os ") and s[0].endswith("for the TI Voyage 200"), s[0])
 check("shows a prompt", s[2] == ">", s[2])
 st = emu.cmd("status")
 check("screen on, not crashed, Protection locked again", st["lcd_on"] and not st["crashed"] and st["protection"], str(st))
@@ -104,7 +106,7 @@ check("uptime follows emulated time (256 Hz tick)", abs(secs - t0) < 0.3, f"{up}
 for _ in range(20):
     enter(emu, "help")
 s = screen(emu)
-check("console scrolls", s[-1] == ">" and s[-2].startswith("mem ADDR"), str(s[-3:]))
+check("console scrolls", s[-1] == ">" and s[-2] == "ls  cat NAME", str(s[-3:]))
 
 enter(emu, "about")
 about = last_lines(emu, 4)
@@ -119,6 +121,70 @@ emu.cmd("wait 0.3")
 st = emu.cmd("status")
 check("ON wakes it, screen back on", not st["sleeping"] and st["lcd_on"] and last_lines(emu, 2)[0] == "awake",
       str(last_lines(emu, 3)))
+
+# --- link to the ESP32-C3 mock -----------------------------------------------------
+SD = os.path.join(ROOT, "esp32/mock/sd")
+
+enter(emu, "info")
+check("no device: link times out cleanly", last_lines(emu, 2)[0] == "link: timeout (is the device connected?)",
+      str(last_lines(emu, 2)))
+
+tmp = tempfile.mkdtemp(prefix="v200c3")
+mock = C3Mock(os.path.join(tmp, "c3"), SD).start()
+emu.cmd(f"link {mock.path}")
+enter(emu, "info")
+check("wire mode: INFO", last_lines(emu, 2)[0] == "esp32-c3 mock 0.1 (emulator)", str(last_lines(emu, 2)))
+enter(emu, "ls")
+check("wire mode: LIST", last_lines(emu, 3)[:2] == ["hello.txt 70", "long.txt 2160"], str(last_lines(emu, 3)))
+enter(emu, "cat hello.txt")
+check("wire mode: READ", last_lines(emu, 3)[:2] == ["Hello from the ESP32-C3 mock!", "This file lives on its pretend SD card."],
+      str(last_lines(emu, 3)))
+n0 = len(mock.requests)
+emu.cmd("type cat long.txt")
+emu.cmd("press ENTER")
+emu.cmd("wait 3")
+reads = [c for c, _ in mock.requests[n0:] if c == 0x11]
+check("long file comes in 1 KB chunks (3 READs)", len(reads) == 3 and last_lines(emu, 3)[0].startswith("Line 040 "),
+      f"{len(reads)} reads, {last_lines(emu, 2)}")
+enter(emu, "cat nothere.txt")
+check("device errors are shown", last_lines(emu, 2)[0] == "device error 4: no such file", str(last_lines(emu, 2)))
+
+def ping_rate(cmd):
+    emu.cmd(f"type {cmd}")
+    emu.cmd("press ENTER")
+    emu.cmd("wait 1.5")
+    line = last_lines(emu, 2)[0]
+    ok = line.startswith("ping ") and " B ok" in line
+    rate = int(line.split()[-2]) if ok and line.endswith("B/s") else 0
+    return ok, rate, line
+
+ok, wire_rate, line = ping_rate("ping 1024")
+check("wire mode: 1 KB ping echoes", ok, line)
+enter(emu, "link engine")
+ok, engine_rate, line = ping_rate("ping 1024")
+check("engine mode: 1 KB ping echoes", ok and mock.requests[-1] == (0x01, "engine"), line)
+print(f"     throughput: wire {wire_rate} B/s, engine {engine_rate} B/s (engine speed is the emulator's assumption)")
+enter(emu, "link wire")
+
+slow = C3Mock(os.path.join(tmp, "c3slow"), SD, latency_us=(5, 300), seed=7).start()
+emu.cmd(f"link {slow.path}")
+ok, slow_rate, line = ping_rate("ping 256")
+check("slow device (5-300 us per step) still works", ok, line)
+print(f"     slow device: {slow_rate} B/s")
+
+# --- grayscale -----------------------------------------------------------------------
+enter(emu, "gray")
+emu.cmd("wait 0.5")
+g = emu.screen(gray=True)
+bands = [g[30][x] for x in (30, 90, 150, 210)]
+check("gray: four bands at 0, 1/3, 2/3, 1 (0 4 8 12 of 12)", bands == [0, 4, 8, 12], str(bands))
+check("gray: reversed middle stripe", [g[60][x] for x in (30, 210)] == [12, 0], str([g[60][x] for x in (30, 210)]))
+emu.cmd("shot " + os.path.join(ROOT, "build/os/gray.png") + " gray")
+emu.cmd("press SPACE")
+emu.cmd("wait 0.3")
+line = last_lines(emu, 2)[0]
+frames = int(line.split()[1]) if line.startswith("gray: ") else 0
+check("gray: one plane copy per LCD frame (about 90 per second)", 60 <= frames <= 120, line)
 
 emu.cmd("write 6000 4AFC")      # ILLEGAL instruction in RAM
 emu.cmd("exec 6000")

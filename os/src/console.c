@@ -97,3 +97,12 @@ void con_dec(uint32_t v)
     do { buf[n++] = (char)('0' + v % 10); v /= 10; } while (v);
     while (n) con_putc(buf[--n]);
 }
+
+void con_redraw(void)
+{
+    int was = cursor_on;
+    cursor_on = 0;
+    for (int r = 0; r < CON_ROWS; r++)
+        for (int c = 0; c < CON_COLS; c++) draw_cell(r, c);
+    con_cursor(was);
+}

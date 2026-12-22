@@ -48,13 +48,32 @@ static void push(uint8_t k)
     if (next != q_tail) { queue[q_head] = k; q_head = next; }
 }
 
+static inline void settle(void)
+{
+    __asm__ volatile("moveq #5,%%d0\n1: dbf %%d0,1b" ::: "d0");   /* about 70 cycles */
+}
+
+static uint8_t any_down;
+
 void kbd_scan(void)
 {
     uint8_t now[10];
+
+    /* Idle shortcut: all rows at once; nothing down and nothing pending means
+     * no per-row scan (one read instead of ten). */
+    if (!any_down) {
+        P_KEYMASK = 0;
+        settle();
+        uint8_t cols = P_KEYCOLS;
+        P_KEYMASK = 0x3FF;
+        if (cols == 0xFF) return;
+    }
+    any_down = 0;
     for (int r = 0; r < 10; r++) {
         P_KEYMASK = (uint16_t)(~(1u << r) & 0x3FF);
-        for (volatile int d = 0; d < 4; d++) { }       /* let the lines settle */
+        settle();
         now[r] = (uint8_t)~P_KEYCOLS;
+        any_down |= now[r] | last_scan[r] | kbd_matrix[r];
     }
     P_KEYMASK = 0x3FF;
 

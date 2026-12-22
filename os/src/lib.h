@@ -11,4 +11,5 @@ int memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 
+bool parse_dec(const char *s, uint32_t *out);
 bool parse_hex(const char *s, uint32_t *out);   /* optional "$" or "0x" prefix */

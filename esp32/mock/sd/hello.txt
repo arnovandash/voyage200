@@ -1,0 +1,2 @@
+Hello from the ESP32-C3 mock!
+This file lives on its pretend SD card.

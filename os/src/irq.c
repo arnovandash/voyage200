@@ -2,6 +2,7 @@
 #include "irq.h"
 #include "console.h"
 #include "kbd.h"
+#include "gray.h"
 #include "hw.h"
 
 volatile uint32_t ticks;
@@ -12,6 +13,7 @@ volatile uint8_t on_pressed;
 HANDLER void irq1_handler(void)        /* 256 Hz */
 {
     ticks++;
+    gray_tick();
     if (!(ticks & 1)) kbd_scan();
 }
 

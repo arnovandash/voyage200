@@ -11,7 +11,8 @@ CFLAGS  := -mcpu=68000 -Os -std=c11 -ffreestanding -fno-common -fomit-frame-poin
            -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 LDFLAGS := -mcpu=68000 -nostdlib -T link.ld -Wl,--gc-sections -Wl,-Map=$(BUILD)/v200os.map
 
-SRCS    := src/crt0.S src/kernel.c src/console.c src/font.c src/kbd.c src/irq.c src/lib.c
+SRCS    := src/crt0.S src/gray_copy.S src/link_wire.S src/kernel.c src/console.c src/font.c src/kbd.c src/irq.c \
+           src/lib.c src/gray.c src/link.c
 OBJS    := $(patsubst src/%,$(BUILD)/%.o,$(SRCS))
 
 all: $(BUILD)/v200os.v2u

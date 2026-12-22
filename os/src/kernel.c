@@ -5,8 +5,10 @@
 #include "irq.h"
 #include "kbd.h"
 #include "lib.h"
+#include "gray.h"
+#include "link.h"
 
-#define OS_NAME "v200os 0.1"
+#define OS_NAME "v200os 0.2"
 
 extern char _image_end[], _bss_end[], _data_start[];
 
@@ -27,8 +29,10 @@ static int split(char *s, char **argv, int max)
 
 static void cmd_help(void)
 {
-    con_puts("help about uptime clear off\n"
-             "mem ADDR [LEN]   poke ADDR BYTE\n");
+    con_puts("help about uptime clear off gray\n"
+             "mem ADDR [LEN]   poke ADDR BYTE\n"
+             "link [wire|engine]  ping [N]  info\n"
+             "ls  cat NAME\n");
 }
 
 static void cmd_about(void)
@@ -89,6 +93,109 @@ static void cmd_off(void)
     con_puts("awake\n");
 }
 
+/* Grayscale test card: four bands (white, light, dark, black), a frame and a
+ * gradient of checkerboards, until a key is pressed. */
+static void cmd_gray(void)
+{
+    /* Three row patterns, built once: bands, reversed bands, black. */
+    uint8_t light[3][LCD_STRIDE], dark[3][LCD_STRIDE];
+    for (int k = 0; k < 3; k++)
+        for (int xb = 0; xb < LCD_STRIDE; xb++) {
+            uint8_t l = 0, d = 0;
+            for (int bit = 0; bit < 8; bit++) {
+                int shade = (xb * 8 + bit) / 60;                 /* 4 bands of 60 px */
+                if (k == 1) shade = 3 - shade;
+                if (k == 2) shade = 3;
+                if (shade & 1) l |= (uint8_t)(0x80 >> bit);
+                if (shade & 2) d |= (uint8_t)(0x80 >> bit);
+            }
+            light[k][xb] = l;
+            dark[k][xb] = d;
+        }
+    for (int y = 0; y < LCD_H; y++) {
+        int k = (y < 4 || y >= LCD_H - 4) ? 2 : (y >= 52 && y < 76) ? 1 : 0;
+        memcpy(gray_light + y * LCD_STRIDE, light[k], LCD_STRIDE);
+        memcpy(gray_dark + y * LCD_STRIDE, dark[k], LCD_STRIDE);
+    }
+    uint32_t f0 = gray_frames;
+    gray_on();
+    while (kbd_get() < 0) cpu_idle();
+    gray_off();
+    con_redraw();
+    con_puts("gray: "); con_dec(gray_frames - f0); con_puts(" frames\n");
+}
+
+static uint8_t buf[V2L_MAX];
+
+static void link_status(int r)
+{
+    if (r < 0) { con_puts("link: "); con_puts(v2l_error(r)); con_putc('\n'); }
+    else if (r > 0) { con_puts("device error "); con_dec((uint32_t)r); con_puts(": "); }
+}
+
+static void print_text(const uint8_t *p, uint16_t n)
+{
+    for (uint16_t i = 0; i < n; i++) {
+        char c = (char)p[i];
+        con_putc(c == '\n' || (c >= 0x20 && c < 0x7F) ? c : '.');
+    }
+}
+
+static void cmd_link(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "wire")) link_set_mode(LINK_WIRE);
+    else if (argc > 1 && !strcmp(argv[1], "engine")) link_set_mode(LINK_ENGINE);
+    else if (argc > 1) { con_puts("usage: link [wire|engine]\n"); return; }
+    con_puts(link_mode() == LINK_WIRE ? "link: wire mode ($60000E)\n" : "link: engine mode ($60000F)\n");
+}
+
+static void cmd_ping(int argc, char **argv)
+{
+    static uint8_t req[V2L_MAX];
+    uint32_t n = 16;
+    if (argc > 1 && (!parse_dec(argv[1], &n) || n > V2L_MAX)) { con_puts("usage: ping [0-1024]\n"); return; }
+    for (uint32_t i = 0; i < n; i++) req[i] = (uint8_t)(i * 7 + 1);
+    uint16_t got;
+    uint32_t t0 = ticks;
+    int r = v2l_call(V2L_PING, req, (uint16_t)n, buf, V2L_MAX, &got);
+    uint32_t dt = ticks - t0;
+    if (r) { link_status(r); if (r > 0) { print_text(buf, got); con_putc('\n'); } return; }
+    if (got != n || memcmp(req, buf, n)) { con_puts("ping: echo differs\n"); return; }
+    uint32_t ms = dt * 1000 / TICK_HZ;
+    con_puts("ping "); con_dec(n); con_puts(" B ok, "); con_dec(ms); con_puts(" ms");
+    if (ms) { con_puts(", "); con_dec((n + 6) * 2 * 1000 / ms); con_puts(" B/s"); }
+    con_putc('\n');
+}
+
+static void cmd_simple(uint8_t cmd)
+{
+    uint16_t got;
+    int r = v2l_call(cmd, 0, 0, buf, V2L_MAX, &got);
+    link_status(r);
+    if (r >= 0) print_text(buf, got);
+    if (r >= 0 && (!got || buf[got - 1] != '\n')) con_putc('\n');
+}
+
+static void cmd_cat(int argc, char **argv)
+{
+    if (argc < 2) { con_puts("usage: cat NAME\n"); return; }
+    static uint8_t req[6 + 32];
+    size_t nl = strlen(argv[1]);
+    if (nl > 32) { con_puts("cat: name too long\n"); return; }
+    for (uint32_t off = 0;; ) {
+        req[0] = (uint8_t)(off >> 24); req[1] = (uint8_t)(off >> 16);
+        req[2] = (uint8_t)(off >> 8);  req[3] = (uint8_t)off;
+        req[4] = V2L_MAX >> 8; req[5] = V2L_MAX & 0xFF;
+        memcpy(req + 6, argv[1], nl);
+        uint16_t got;
+        int r = v2l_call(V2L_READ, req, (uint16_t)(6 + nl), buf, V2L_MAX, &got);
+        if (r) { link_status(r); if (r > 0) { print_text(buf, got); con_putc('\n'); } return; }
+        print_text(buf, got);
+        off += got;
+        if (got < V2L_MAX) break;
+    }
+}
+
 static void run(char *s)
 {
     char *argv[4];
@@ -101,6 +208,12 @@ static void run(char *s)
     else if (!strcmp(argv[0], "mem")) cmd_mem(argc, argv);
     else if (!strcmp(argv[0], "poke")) cmd_poke(argc, argv);
     else if (!strcmp(argv[0], "off")) cmd_off();
+    else if (!strcmp(argv[0], "gray")) cmd_gray();
+    else if (!strcmp(argv[0], "link")) cmd_link(argc, argv);
+    else if (!strcmp(argv[0], "ping")) cmd_ping(argc, argv);
+    else if (!strcmp(argv[0], "info")) cmd_simple(V2L_INFO);
+    else if (!strcmp(argv[0], "ls")) cmd_simple(V2L_LIST);
+    else if (!strcmp(argv[0], "cat")) cmd_cat(argc, argv);
     else { con_puts(argv[0]); con_puts(": unknown (try help)\n"); }
 }
 
@@ -109,6 +222,7 @@ static void prompt(void) { con_puts("> "); line_len = 0; }
 void kmain(void)
 {
     con_init();
+    link_set_mode(LINK_WIRE);
     P_LCD_POWER |= 0x02;             /* screen on */
     irq_enable();
     con_puts(OS_NAME " for the TI Voyage 200\n");

@@ -15,3 +15,4 @@ void con_puts(const char *s);
 void con_hex(uint32_t v, int digits);
 void con_dec(uint32_t v);
 void con_cursor(int on);
+void con_redraw(void);            /* repaint the LCD from console_text */

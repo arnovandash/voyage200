@@ -27,6 +27,10 @@ void Link::reset()
 
 bool Link::connect(const std::string &path, int64_t now, std::string &err)
 {
+    if (fd >= 0) { close(fd); fd = -1; }     // replace an earlier peer
+    inbuf.clear();
+    peerPulls = 0;
+    peerWake = -1;
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
