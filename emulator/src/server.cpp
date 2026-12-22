@@ -66,7 +66,11 @@ std::string Server::handle(const std::string &line, bool &quit)
           << ",\"stopped\":" << (cpu.isStopped() ? "true" : "false")
           << ",\"pending\":" << int(m.bus.asic.pending)
           << ",\"protection\":" << (m.bus.protection ? "true" : "false")
-          << ",\"lcd_on\":" << (m.bus.lcdBlank() ? "false" : "true");
+          << ",\"lcd_on\":" << (m.bus.lcdBlank() ? "false" : "true")
+          << ",\"crashed\":" << (m.bus.crashed ? "true" : "false");
+        if (m.bus.crashed)
+            o << ",\"crash\":{\"reason\":\"" << jsonEscape(m.bus.crashReason) << "\",\"addr\":\""
+              << hex8(m.bus.crashAddr) << "\",\"pc\":\"" << hex8(m.bus.crashPc) << "\"}";
         return o.str();
     };
     auto runCycles = [&](moira::i64 n) {

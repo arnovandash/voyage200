@@ -103,6 +103,39 @@ check("unconnected link: TX buffer busy right after the write", not (st[0] & 0x4
 check("unconnected link: byte times out with an error", st[1] & 0x80 and emu.cmd("status")["pc"] == "005E2E",
       f"{st[1]:02X} pc {emu.cmd('status')['pc']}")
 
+# --- Wait states: a NOP from RAM costs 4 clocks, plus 7-n per bus cycle ------
+#   13FC 00FF 0060 0003   move.b #$FF,$600003      ; no wait states
+#   4E71 4E71             nop; nop
+#   13FC 0000 0060 0003   move.b #$00,$600003      ; 7 wait states everywhere
+#   4E71 4E71             nop; nop
+#   13FC 00FF 0060 0003   move.b #$FF,$600003
+#   60FE                  bra *
+run_program(emu, "13FC00FF00600003" "4E714E71" "13FC000000600003" "4E714E71" "13FC00FF00600003" "60FE")
+clocks = []
+for _ in range(7):
+    clocks.append(emu.cmd("step")["clock"])
+d = [b - a for a, b in zip(clocks, clocks[1:])]
+check("NOP takes 4 clocks without wait states", d[1] == 4, str(d))
+check("NOP takes 11 clocks with 7 RAM wait states", d[4] == 11, str(d))
+
+# --- Execution protection: AMS leaves only RAM page $5xxx executable -----------
+emu.cmd("reset")
+emu.cmd("run 30")
+run_program(emu, "4EF900006000")          # jmp $6000
+emu.cmd("run 0.01")
+st = emu.cmd("status")
+check("jump to RAM page 6 crashes the calculator", st["crashed"] and st["crash"]["addr"] == "006000", str(st.get("crash")))
+check("frozen calculator: time still passes, CPU does not", st["seconds"] > 30 and emu.cmd("run 0.1")["pc"] == st["pc"])
+emu.cmd("reset")
+emu.cmd("run 30")
+run_program(emu, "4EF900590000")          # jmp $590000 (AMS sets the limit to $38 -> $590000)
+emu.cmd("run 0.01")
+st = emu.cmd("status")
+check("jump above the flash execution limit crashes", st["crashed"] and st["crash"]["addr"] == "590000", str(st.get("crash")))
+emu.cmd("reset")
+check("reset clears the crash", not emu.cmd("status")["crashed"])
+emu.cmd("run 30")
+
 # --- Grayscale: flip planes per LCD frame, 2 of 3 frames black ------------------
 full = "FF" * 3840
 empty = "00" * 3840

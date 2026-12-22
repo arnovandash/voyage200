@@ -142,6 +142,8 @@ int main(int argc, char **argv)
                 m.bus.asic.io1[0x15], m.bus.asic.io1[0x15] & 2 ? "on" : "off", m.bus.asic.io1[0x15] & 1 ? "on" : "off",
                 m.bus.asic.io1[0x1C], (m.bus.asic.io1[0x1C] & 0x3C) == 0x3C ? "off" : "on",
                 m.bus.asic.io2[0x1D], m.bus.asic.io2[0x1D] & 2 ? "on" : "off");
+    if (m.bus.crashed) std::printf("CRASHED: %s at $%06X (PC $%06X)\n", m.bus.crashReason.c_str(), m.bus.crashAddr, m.bus.crashPc);
+    std::printf("wait states: %llu cycles added ($600003=$%02X)\n", (unsigned long long)m.bus.waitCycles, m.bus.asic.io1[0x03]);
     std::printf("link: %llu bytes sent, %llu received, %llu wire changes, %llu peer messages\n",
                 (unsigned long long)m.bus.asic.link.bytesSent, (unsigned long long)m.bus.asic.link.bytesReceived,
                 (unsigned long long)m.bus.asic.link.wireChanges, (unsigned long long)m.bus.asic.link.peerMessages);

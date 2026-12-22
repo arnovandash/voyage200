@@ -53,7 +53,19 @@ struct Bus {
     u32 protectionChanges = 0;
     u32 vectorWritesBlocked = 0;
     u32 lockedPortWrites = 0;
+    uint64_t waitCycles = 0;           // clocks added by $600003 wait states
     CPU *cpu = nullptr;
+
+    // HW2 execution protection (J89hw): an instruction fetch from a RAM 4K
+    // page whose bit is set in $700000-$700007 (bit 15 of $700006 also covers
+    // the shadow RAM $040000-$1FFFFF), or from flash at or above
+    // $210000 + ($700012 & $3F) * $10000, crashes the calculator. We freeze
+    // the CPU (time and peripherals keep running) and record why.
+    bool crashed = false;
+    std::string crashReason;
+    u32 crashAddr = 0, crashPc = 0;
+    void checkFetch(u32 addr);
+    int waitStates(u32 addr) const;   // $600003: 7-n per bus cycle, RAM / other
 
     u8 read8(u32 addr);
     u16 read16(u32 addr);
@@ -88,16 +100,27 @@ public:
     }
 
 protected:
-    u8 read8(u32 addr) const override { return bus.read8(addr); }
-    u16 read16(u32 addr) const override { return bus.read16(addr); }
-    u32 read32(u32 addr) const override {
-        return u32(bus.read16(addr)) << 16 | bus.read16(addr + 2);
+    // Every bus cycle: wait states, and for program fetches (function code
+    // pins say program space; Moira sets them before the access) the
+    // execution protection check.
+    void busCycle(u32 addr, bool mayBeFetch) const {
+        if (mayBeFetch && (getFC() & 3) == 2) bus.checkFetch(addr);
+        if (int w = bus.waitStates(addr)) {
+            bus.waitCycles += uint64_t(w);
+            const_cast<CPU *>(this)->sync(w);
+        }
     }
-    void write8(u32 addr, u8 val) const override { bus.write8(addr, val); }
-    void write16(u32 addr, u16 val) const override { bus.write16(addr, val); }
+    u8 read8(u32 addr) const override { busCycle(addr, false); return bus.read8(addr); }
+    u16 read16(u32 addr) const override { busCycle(addr, true); return bus.read16(addr); }
+    u32 read32(u32 addr) const override {
+        busCycle(addr, true); u32 hi = bus.read16(addr);
+        busCycle(addr + 2, true); return hi << 16 | bus.read16(addr + 2);
+    }
+    void write8(u32 addr, u8 val) const override { busCycle(addr, false); bus.write8(addr, val); }
+    void write16(u32 addr, u16 val) const override { busCycle(addr, false); bus.write16(addr, val); }
     void write32(u32 addr, u32 val) const override {
-        bus.write16(addr, u16(val >> 16));
-        bus.write16(addr + 2, u16(val));
+        busCycle(addr, false); bus.write16(addr, u16(val >> 16));
+        busCycle(addr + 2, false); bus.write16(addr + 2, u16(val));
     }
     // Cold reset vector (addresses 0-7) comes from flash $200000, not RAM.
     // Moira also uses this hook for the first prefetch at the new PC, so only

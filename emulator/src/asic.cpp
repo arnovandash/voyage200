@@ -9,6 +9,7 @@ void Asic::reset()
     io1.fill(0);
     io2.fill(0);
     // Reset values from J89hw where given
+    io1[0x03] = 0xFF;   // no wait states
     io1[0x15] = 0x1B;
     io1[0x17] = 0xCC;
     io1[0x18] = 0x03; io1[0x19] = 0x80;

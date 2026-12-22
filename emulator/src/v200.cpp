@@ -155,7 +155,38 @@ u8 Bus::ioRead(int block, u32 reg)
 // flash execution limit ($700012) and $70001F are locked (J89hw).
 static bool lockedPort(u32 reg)
 {
-    return reg <= 0x07 || reg == 0x12 || reg == 0x13 || reg == 0x1F;
+    return reg <= 0x0F || reg == 0x12 || reg == 0x13 || reg == 0x1F;
+}
+
+void Bus::checkFetch(u32 addr)
+{
+    if (crashed) return;
+    addr &= 0xFFFFFF;
+    const char *why = nullptr;
+    if (addr < FLASH_BASE) {
+        // Page 0-63 of the 256 KB RAM; the shadow range counts as page 63.
+        u32 page = addr < RAM_SIZE ? addr >> 12 : 63;
+        u32 word = page / 16, bit = page % 16;
+        u8 b = asic.io2[word * 2 + (bit >= 8 ? 0 : 1)];
+        if (b & (1 << (bit % 8))) why = "fetch from execution-protected RAM page";
+    } else if (addr < FLASH_END && addr >= 0x210000) {
+        if (addr >= 0x210000 + u32(asic.io2[0x13] & 0x3F) * 0x10000) why = "fetch above the flash execution limit ($700012)";
+    }
+    if (why) {
+        crashed = true;
+        crashReason = why;
+        crashAddr = addr;
+        crashPc = pc();
+        std::printf("  [CRASH] %s: $%06X (PC $%06X, clock %lld)\n", why, addr, crashPc, now());
+    }
+}
+
+int Bus::waitStates(u32 addr) const
+{
+    u8 w = asic.io1[0x03];
+    addr &= 0xFFFFFF;
+    int n = addr < FLASH_BASE ? (w & 7) : ((w >> 4) & 7);
+    return 7 - n;
 }
 
 void Bus::ioWrite(int block, u32 reg, u8 val)
@@ -164,6 +195,11 @@ void Bus::ioWrite(int block, u32 reg, u8 val)
     if (count[reg]++ < 4) log("io write      ", (block == 1 ? IO1_BASE : IO2_BASE) + reg, val);
     if (block == 2 && protection && lockedPort(reg)) {
         lockedPortWrites++;
+        return;
+    }
+    if (block == 2 && reg <= 0x0F) {
+        // RAM execution protection and its ghosts $700008-F: both change
+        asic.io2[reg & 7] = asic.io2[(reg & 7) + 8] = val;
         return;
     }
     asic.write(block, reg, val);
@@ -225,6 +261,8 @@ bool Machine::saveFlashImage(const std::string &path) const
 void Machine::reset()
 {
     bus.protection = true;
+    bus.crashed = false;
+    bus.crashReason.clear();
     bus.asic.reset();
     cpu.reset();
 }
@@ -248,6 +286,12 @@ bool Machine::savePng(const std::string &path, int scale, bool gray) const
 
 void Machine::step()
 {
+    if (bus.crashed) {                 // frozen calculator: only time passes
+        auto d = bus.asic.cyclesToNextEvent();
+        idleCycles += d;
+        cpu.advanceIdle(d);
+        return;
+    }
     if (bus.asic.sleeping || cpu.isStopped()) {
         auto d = bus.asic.cyclesToNextEvent();
         idleCycles += d;
