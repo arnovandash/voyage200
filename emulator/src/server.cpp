@@ -183,7 +183,7 @@ std::string Server::handle(const std::string &line, bool &quit)
         std::string a; in >> a;
         uint32_t addr = uint32_t(std::stoul(a, nullptr, 16));
         cpu.setSR(0x2700);
-        cpu.jump(addr);
+        cpu.execAt(addr);
         m.bus.asic.sleeping = false;
         return "{\"ok\":true," + status() + "}";
     }

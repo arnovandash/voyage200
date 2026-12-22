@@ -93,6 +93,9 @@ class CPU : public moira::Moira {
 public:
     explicit CPU(Bus &bus);
     u16 peek16(u32 addr) const { return bus.peek16(addr); }
+    // Jump for tools (server exec): also leaves STOP, or the next interrupt
+    // would resume after the STOP instead of at addr.
+    void execAt(u32 addr) { flags &= ~moira::State::STOPPED; jump(addr); }
     void updateIrq() { setIPL(u8(bus.asic.highestPending())); }
     void advanceIdle(moira::i64 cycles) {
         clock += cycles; bus.asic.advance(cycles); updateIrq();
