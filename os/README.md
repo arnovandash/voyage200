@@ -6,9 +6,9 @@ A minimal bare-metal OS for the TI Voyage 200 (HW2), written in C and 68000 asse
 
 ```sh
 brew install m68k-elf-gcc          # GCC 16.2 + binutils 2.47, about 180 MB
-make -C os                         # -> build/os/v200os.v2u (and .elf, .bin, .map)
+make -C os                         # -> build/os/v200os.v2u (and .elf, .bin, .map), build/apps/*.v2x
 ./build/emu/v200emu build/os/v200os.v2u --seconds 2 --shot build/os/boot.png
-python3 os/tests/test_os.py        # 25 tests, through the emulator's control server
+python3 os/tests/test_os.py        # 39 tests, through the emulator's control server
 ```
 
 Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, then `python3 tools/v200ctl.py build/v200.sock "run 1" "type help" "press ENTER" "wait 0.3"` and `--ascii` to look at the screen.
@@ -28,6 +28,16 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 - **Link** (`src/link.c`, `src/link_wire.S`, protocol in `../docs/link-protocol.md`): V2L request/response packets with CRC-16 over TI's own 4-step bit handshake, in **wire mode** (the CPU drives `$60000E`; inner loops in assembly) or **engine mode** (TI's link hardware, `$60000F`). Commands: `link [wire|engine]`, `ping [N]`, `info`, `ls`, `cat NAME`. Against the C3 mock (`../esp32/mock/c3mock.py`), measured in the emulator (68000 timing exact, mock answering instantly): wire mode about **6.1 KB/s**; engine mode about 13 KB/s, but that figure is only the emulator's assumed byte-engine speed. With a slow device (5 to 300 µs per step) wire mode still works, at about 0.4 KB/s. Profile of wire mode: about 70% in the bit handshake (about 175 cycles per bit), so the CPU, not the protocol, sets the ceiling; the plan's 30 to 80 KB/s is not reachable this way.
 - Keyboard scan reads all rows at once first and skips the per-row scan when nothing is down; `memcpy`/`memmove`/`memset` copy 4 bytes at a time on even addresses.
 
+## O3 (2026-12-23): files and programs on the C3
+
+- **Files** (`src/file.c`): `file_read`, `file_write` and `file_delete` over V2L READ, WRITE and DELETE, any length (split into 1 KB requests). Shell: `put NAME TEXT` (the rest of the line plus a newline), `save NAME ADDR LEN` (memory to a file, hex), `rm NAME`. `save` of 4 KB takes about 650 ms in wire mode (about 6.3 KB/s).
+- **Programs** (`run NAME [ARG]`, `src/exec.c`): a program is a V2X file. The loader reads it into the free RAM above the OS's bss (up to `$03DFFF`, 8 KB kept for the stack; about 210 KB), adds the load address at every place listed in the file, clears the bss and calls `v2x_main(os, arg)`. The return value is shown as `exit N` when it is not 0. Afterwards grayscale is switched off and the text repainted, in case the program changed the screen.
+- **Program interface** (`src/api.h`, version 1): console, keys (`getkey`, `waitkey`), the tick counter, the LCD and grayscale planes, `idle`, and the file functions. Fields are only ever added at the end.
+- **Writing a program:** put `apps/NAME.c` here with `V2X_ENTRY int v2x_main(const struct v2os_api *os, const char *arg)`; `make -C os` builds `build/apps/NAME.v2x`. Copy it to the C3's card (for the mock: the `--sd` folder) and type `run NAME.v2x`. Programs get `memcpy` and friends from `src/lib.c` and the 68000 maths helpers from libgcc.
+- **V2X format** (`tools/mkv2x.py`): each program is linked at `$0`, `$10000` and `$20000`; wherever the three images differ by exactly the link address, the program holds an absolute address. That gives the fix-up list without parsing ELF relocations, and the tool checks it by rebuilding the other two images from the first. Header: `"V2X" 01`, image size, bss size, entry offset, fix-up count (all 32-bit big-endian), then the image, then the fix-up offsets.
+- **Examples:** `apps/hello.c` (argument, data with pointers, bss, writes `hello.out`, returns 42) and `apps/life.c` (Game of Life on a 120x64 grid of 2x2 pixels, about 230 ms per generation; `run life.v2x N` stops after N generations, the test checks the population against a Python model).
+- A program that hangs can only be stopped by resetting the calculator for now.
+
 ## Memory map
 
 | Range | Use |
@@ -35,7 +45,8 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 | `$000000-$0000FF` | vector table (copied from flash at boot) |
 | `$004C00-$005BFF` | LCD window (the HW2 LCD controller snoops writes here) |
 | `$005C00-` | `.data` and `.bss` |
-| up to `$03FFFF` | free, stack at the top (`$40000`, growing down) |
+| after `.bss` to `$03DFFF` | programs loaded by `run` (`about` shows the exact range) |
+| `$03E000-$03FFFF` | stack (8 KB kept, starts at `$40000`, growing down) |
 | `$212000` | OS in flash: `$88`-byte TI header, then the vector table at `$212088` and the code |
 
 ## OS file format
@@ -44,4 +55,4 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 
 ## Next
 
-Load and run programs from the C3's SD card (`EXEC`), `WRITE`, then the first real C3 firmware speaking V2L (needs the link line voltage measured first).
+The first real C3 firmware speaking V2L: files in the C3's own flash first, the SD module after (needs the link line voltage measured first). Then uploads from a phone over Wi-Fi.

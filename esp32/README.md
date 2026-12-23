@@ -11,8 +11,8 @@ python3 esp32/mock/c3mock.py build/c3.sock -v            # SD card = esp32/mock/
 ./build/emu/v200emu build/os/v200os.v2u --link build/c3.sock --serve build/v200.sock
 ```
 
-It answers PING, INFO, LIST and READ, at the wire level or the byte level (whichever the calculator uses). `--latency MIN_US MAX_US` delays each of its wire steps by a seeded random time, to model a C3 busy with Wi-Fi.
+It answers PING, INFO, LIST, READ, WRITE and DELETE (file names checked: no paths, no hidden files), at the wire level or the byte level (whichever the calculator uses). `--latency MIN_US MAX_US` delays each of its wire steps by a seeded random time, to model a C3 busy with Wi-Fi.
 
 ## Firmware
 
-Not started. First needs: the calculator's link line voltage measured (the C3 is 3.3 V only), then the wire handshake on two GPIOs with the same packet code as the mock.
+Not started. Plan: V2L files in the C3's own flash first (4 MB in the chip, about 1 to 2 MB left for files after the firmware), then the SPI microSD module, then a web page for uploading programs from a phone over Wi-Fi (Web Bluetooth as a later option). First needs: the calculator's link line voltage measured (the C3 is 3.3 V only), then the wire handshake on two GPIOs with the same packet code as the mock.

@@ -7,8 +7,10 @@
 #include "lib.h"
 #include "gray.h"
 #include "link.h"
+#include "file.h"
+#include "exec.h"
 
-#define OS_NAME "v200os 0.2"
+#define OS_NAME "v200os 0.3"
 
 extern char _image_end[], _bss_end[], _data_start[];
 
@@ -32,7 +34,9 @@ static void cmd_help(void)
     con_puts("help about uptime clear off gray\n"
              "mem ADDR [LEN]   poke ADDR BYTE\n"
              "link [wire|engine]  ping [N]  info\n"
-             "ls  cat NAME\n");
+             "ls  cat NAME  rm NAME\n"
+             "put NAME TEXT  save NAME ADDR LEN\n"
+             "run NAME [ARG]\n");
 }
 
 static void cmd_about(void)
@@ -41,7 +45,8 @@ static void cmd_about(void)
     con_puts("code $212088-$"); con_hex((uint32_t)(uintptr_t)_image_end, 6);
     con_puts("\ndata $"); con_hex((uint32_t)(uintptr_t)_data_start, 6);
     con_puts("-$"); con_hex((uint32_t)(uintptr_t)_bss_end, 6);
-    con_puts(", free to $03FFFF\n");
+    con_puts("\nprograms $"); con_hex(exec_area_start(), 6);
+    con_puts("-$"); con_hex(exec_area_end() - 1, 6); con_putc('\n');
 }
 
 static void cmd_uptime(void)
@@ -196,10 +201,63 @@ static void cmd_cat(int argc, char **argv)
     }
 }
 
+static void file_status(int r)
+{
+    if (r < 0) { con_puts("link: "); con_puts(v2l_error(r)); con_putc('\n'); }
+    else if (r > 0) { con_puts("device error "); con_dec((uint32_t)r); con_putc('\n'); }
+}
+
+/* put NAME TEXT: TEXT is the rest of the line, written with a newline. */
+static void cmd_put(int argc, char **argv, char *end)
+{
+    if (argc < 3) { con_puts("usage: put NAME TEXT\n"); return; }
+    for (char *p = argv[2]; p < end; p++) if (!*p) *p = ' ';   /* undo split */
+    *end = '\n';
+    int r = file_write(argv[1], 0, argv[2], (uint32_t)(end + 1 - argv[2]));
+    *end = 0;
+    if (r) file_status(r);
+}
+
+static void cmd_save(int argc, char **argv)
+{
+    uint32_t addr, len;
+    if (argc < 4 || !parse_hex(argv[2], &addr) || !parse_hex(argv[3], &len) || len > 0x40000) {
+        con_puts("usage: save NAME ADDR LEN (hex)\n");
+        return;
+    }
+    uint32_t t0 = ticks;
+    int r = file_write(argv[1], 0, (const void *)(uintptr_t)addr, len);
+    if (r) { file_status(r); return; }
+    uint32_t ms = (ticks - t0) * 1000 / TICK_HZ;
+    con_puts("saved "); con_dec(len); con_puts(" B in "); con_dec(ms); con_puts(" ms\n");
+}
+
+static void cmd_rm(int argc, char **argv)
+{
+    if (argc < 2) { con_puts("usage: rm NAME\n"); return; }
+    int r = file_delete(argv[1]);
+    if (r) file_status(r);
+}
+
+static void cmd_run(int argc, char **argv)
+{
+    if (argc < 2) { con_puts("usage: run NAME [ARG]\n"); return; }
+    int r = exec_load(argv[1]);
+    if (r <= EXEC_EFORMAT) { con_puts("run: "); con_puts(exec_error(r)); con_putc('\n'); return; }
+    if (r) { file_status(r); return; }
+    r = exec_run(argc > 2 ? argv[2] : "");
+    if (r) {
+        con_puts("exit ");
+        if (r < 0) { con_putc('-'); r = -r; }
+        con_dec((uint32_t)r); con_putc('\n');
+    }
+}
+
 static void run(char *s)
 {
-    char *argv[4];
-    int argc = split(s, argv, 4);
+    char *argv[8];
+    char *end = s + strlen(s);
+    int argc = split(s, argv, 8);
     if (!argc) return;
     if (!strcmp(argv[0], "help")) cmd_help();
     else if (!strcmp(argv[0], "about")) cmd_about();
@@ -214,6 +272,10 @@ static void run(char *s)
     else if (!strcmp(argv[0], "info")) cmd_simple(V2L_INFO);
     else if (!strcmp(argv[0], "ls")) cmd_simple(V2L_LIST);
     else if (!strcmp(argv[0], "cat")) cmd_cat(argc, argv);
+    else if (!strcmp(argv[0], "put")) cmd_put(argc, argv, end);
+    else if (!strcmp(argv[0], "save")) cmd_save(argc, argv);
+    else if (!strcmp(argv[0], "rm")) cmd_rm(argc, argv);
+    else if (!strcmp(argv[0], "run")) cmd_run(argc, argv);
     else { con_puts(argv[0]); con_puts(": unknown (try help)\n"); }
 }
 

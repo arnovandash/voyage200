@@ -1,5 +1,6 @@
 # v200os: build with `make` (needs m68k-elf-gcc, brew install m68k-elf-gcc).
 # Output in ../build/os/: v200os.elf, v200os.bin, v200os.v2u, v200os.map
+# Programs (apps/*.c) in ../build/apps/*.v2x, see src/api.h and tools/mkv2x.py.
 
 CROSS   ?= m68k-elf-
 CC      := $(CROSS)gcc
@@ -12,10 +13,14 @@ CFLAGS  := -mcpu=68000 -Os -std=c11 -ffreestanding -fno-common -fomit-frame-poin
 LDFLAGS := -mcpu=68000 -nostdlib -T link.ld -Wl,--gc-sections -Wl,-Map=$(BUILD)/v200os.map
 
 SRCS    := src/crt0.S src/gray_copy.S src/link_wire.S src/kernel.c src/console.c src/font.c src/kbd.c src/irq.c \
-           src/lib.c src/gray.c src/link.c
+           src/lib.c src/gray.c src/link.c src/file.c src/exec.c
 OBJS    := $(patsubst src/%,$(BUILD)/%.o,$(SRCS))
 
-all: $(BUILD)/v200os.v2u
+APPBUILD := ../build/apps
+APPS    := $(patsubst apps/%.c,$(APPBUILD)/%.v2x,$(wildcard apps/*.c))
+APPLD   := -mcpu=68000 -nostdlib -T apps/app.ld -Wl,--gc-sections -Wl,--no-warn-rwx-segments
+
+all: $(BUILD)/v200os.v2u $(APPS)
 
 src/font.c: tools/font5x7.txt tools/genfont.py
 	python3 tools/genfont.py
@@ -36,10 +41,24 @@ $(BUILD)/v200os.bin: $(BUILD)/v200os.elf
 $(BUILD)/v200os.v2u: $(BUILD)/v200os.bin tools/mkv2u.py
 	python3 tools/mkv2u.py $< $@
 
-$(BUILD):
+# Each program is linked at three addresses; mkv2x.py finds the fixups.
+$(APPBUILD)/%.o: apps/%.c src/api.h | $(APPBUILD)
+	$(CC) $(CFLAGS) -Isrc -c $< -o $@
+
+$(APPBUILD)/lib.o: src/lib.c src/lib.h | $(APPBUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(APPBUILD)/%.v2x: $(APPBUILD)/%.o $(APPBUILD)/lib.o apps/app.ld ../tools/mkv2x.py
+	$(CC) $(APPLD) -Wl,-Ttext=0x0 $< $(APPBUILD)/lib.o -lgcc -o $(APPBUILD)/$*.0.elf
+	$(CC) $(APPLD) -Wl,-Ttext=0x10000 $< $(APPBUILD)/lib.o -lgcc -o $(APPBUILD)/$*.1.elf
+	$(CC) $(APPLD) -Wl,-Ttext=0x20000 $< $(APPBUILD)/lib.o -lgcc -o $(APPBUILD)/$*.2.elf
+	python3 ../tools/mkv2x.py $@ $(APPBUILD)/$*.0.elf $(APPBUILD)/$*.1.elf $(APPBUILD)/$*.2.elf
+
+$(BUILD) $(APPBUILD):
 	mkdir -p $@
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf $(BUILD) $(APPBUILD)
 
+.SECONDARY:
 .PHONY: all clean

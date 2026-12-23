@@ -7,6 +7,7 @@ The console keeps its text in RAM (console_text, 16 rows x 40 columns); the
 tests find it with m68k-elf-nm and read the screen as text.
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -106,11 +107,12 @@ check("uptime follows emulated time (256 Hz tick)", abs(secs - t0) < 0.3, f"{up}
 for _ in range(20):
     enter(emu, "help")
 s = screen(emu)
-check("console scrolls", s[-1] == ">" and s[-2] == "ls  cat NAME", str(s[-3:]))
+check("console scrolls", s[-1] == ">" and s[-2] == "run NAME [ARG]", str(s[-3:]))
 
 enter(emu, "about")
-about = last_lines(emu, 4)
-check("about fits in 40 columns (no wrap)", about[1].startswith("code $212088-$") and about[2].startswith("data $005C00-"), str(about))
+about = last_lines(emu, 5)
+check("about fits in 40 columns (no wrap)", about[1].startswith("code $212088-$") and about[2].startswith("data $005C00-")
+      and about[3].startswith("programs $") and about[3].endswith("-$03DFFF"), str(about))
 
 enter(emu, "off")
 emu.cmd("wait 1")
@@ -133,7 +135,7 @@ tmp = tempfile.mkdtemp(prefix="v200c3")
 mock = C3Mock(os.path.join(tmp, "c3"), SD).start()
 emu.cmd(f"link {mock.path}")
 enter(emu, "info")
-check("wire mode: INFO", last_lines(emu, 2)[0] == "esp32-c3 mock 0.1 (emulator)", str(last_lines(emu, 2)))
+check("wire mode: INFO", last_lines(emu, 2)[0] == "esp32-c3 mock 0.2 (emulator)", str(last_lines(emu, 2)))
 enter(emu, "ls")
 check("wire mode: LIST", last_lines(emu, 3)[:2] == ["hello.txt 70", "long.txt 2160"], str(last_lines(emu, 3)))
 enter(emu, "cat hello.txt")
@@ -171,6 +173,116 @@ emu.cmd(f"link {slow.path}")
 ok, slow_rate, line = ping_rate("ping 256")
 check("slow device (5-300 us per step) still works", ok, line)
 print(f"     slow device: {slow_rate} B/s")
+
+# --- files and programs on the C3 (O3) -----------------------------------------------
+def wait_for(prefix, timeout=20.0, step=0.5):
+    """Run emulated time until a line starting with prefix appears."""
+    for _ in range(int(timeout / step)):
+        emu.cmd(f"wait {step}")
+        for line in last_lines(emu, 8):
+            if line.startswith(prefix):
+                return line
+    return None
+
+
+def life_model(gens, w=120, h=64):
+    s, g = 1, [[0] * (w + 2) for _ in range(h + 2)]
+    for y in range(1, h + 1):
+        for x in range(1, w + 1):
+            s = (s * 1103515245 + 12345) & 0xFFFFFFFF
+            g[y][x] = 1 if (s >> 16) & 3 == 0 else 0
+    pop = sum(map(sum, g))
+    for _ in range(gens):
+        n = [[0] * (w + 2) for _ in range(h + 2)]
+        for y in range(1, h + 1):
+            for x in range(1, w + 1):
+                k = sum(g[y + dy][x + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)) - g[y][x]
+                n[y][x] = 1 if k == 3 or (k == 2 and g[y][x]) else 0
+        g = n
+        pop = sum(map(sum, g))
+    return pop
+
+
+card = tempfile.mkdtemp(prefix="v200sd")
+for f in os.listdir(SD):
+    shutil.copy(os.path.join(SD, f), card)
+for f in ("hello.v2x", "life.v2x"):
+    shutil.copy(os.path.join(ROOT, "build/apps", f), card)
+c3 = C3Mock(os.path.join(tmp, "c3card"), card).start()
+emu.cmd(f"link {c3.path}")
+
+enter(emu, "clear")
+emu.cmd("type run hello.v2x world")
+emu.cmd("press ENTER")
+out = wait_for("exit ", 5)
+lines = last_lines(emu, 7)
+check("run: hello.v2x loads, runs and returns 42",
+      lines[:6] == ["> run hello.v2x world", "hello from a program!", "arg: world", "zero one two three",
+                    "counter 6, api v1", "exit 42"], str(lines))
+out_path = os.path.join(card, "hello.out")
+check("a program can write a file to the C3",
+      os.path.isfile(out_path) and open(out_path, "rb").read() == b"hello was here\n")
+
+enter(emu, "clear")
+emu.cmd("type run hello.v2x")
+emu.cmd("press ENTER")
+wait_for("exit ", 5)
+lines = last_lines(emu, 7)
+check("run again: bss cleared, no argument", lines[2:5] == ["arg: (none)", "zero one two three", "counter 6, api v1"],
+      str(lines))
+
+enter(emu, "run hello.txt")
+check("run refuses a file that is not a program", last_lines(emu, 2)[0] == "run: not a V2X program",
+      str(last_lines(emu, 2)))
+enter(emu, "run nothere.v2x")
+check("run of a missing file shows the device error", last_lines(emu, 2)[0] == "device error 4", str(last_lines(emu, 2)))
+
+enter(emu, "put note.txt hello  world, 2 spaces")
+note = os.path.join(card, "note.txt")
+check("put writes the rest of the line", os.path.isfile(note) and open(note, "rb").read() == b"hello  world, 2 spaces\n",
+      repr(open(note, "rb").read()) if os.path.isfile(note) else "missing")
+enter(emu, "cat note.txt")
+check("cat reads it back", last_lines(emu, 2)[0] == "hello  world, 2 spaces", str(last_lines(emu, 2)))
+
+n0 = len(c3.requests)
+emu.cmd("type save flash.bin 212088 1000")
+emu.cmd("press ENTER")
+line = wait_for("saved ", 10)
+saved = os.path.join(card, "flash.bin")
+writes = [c for c, _ in c3.requests[n0:] if c == 0x12]
+check("save writes 4 KB of memory in 1 KB requests (append)",
+      os.path.isfile(saved) and open(saved, "rb").read() == emu.read(0x212088, 0x1000) and len(writes) == 5,
+      f"{line}, {len(writes)} writes")
+print(f"     {line}")
+
+enter(emu, "rm note.txt")
+check("rm deletes a file", not os.path.exists(note) and last_lines(emu, 1)[0] == ">", str(last_lines(emu, 2)))
+enter(emu, "rm note.txt")
+check("rm of a missing file shows the device error", last_lines(emu, 2)[0] == "device error 4", str(last_lines(emu, 2)))
+enter(emu, "put ../escape.txt x")
+check("names with paths are refused by the device", last_lines(emu, 2)[0] == "device error 3"
+      and not os.path.exists(os.path.join(card, "..", "escape.txt")), str(last_lines(emu, 2)))
+
+enter(emu, "link engine")
+enter(emu, "clear")
+emu.cmd("type run hello.v2x")
+emu.cmd("press ENTER")
+wait_for("exit ", 5)
+check("run works in engine mode too", last_lines(emu, 2)[0] == "exit 42" and c3.requests[-1] == (0x12, "engine"),
+      str(last_lines(emu, 3)))
+enter(emu, "link wire")
+
+GENS = 5
+emu.cmd(f"type run life.v2x {GENS}")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.5")
+lit = sum(1 for row in emu.screen() for v in row if v)
+line = wait_for("life: ", 60)
+want = life_model(GENS)
+check(f"life: {GENS} generations match the model (population {want})",
+      line is not None and line.startswith(f"life: {GENS} gens, population {want}, ") and line.endswith(" ms"), str(line))
+check("life draws on the LCD while it runs", lit > 2000, f"{lit} black pixels")
+print(f"     {line}")
 
 # --- grayscale -----------------------------------------------------------------------
 enter(emu, "gray")

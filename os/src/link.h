@@ -8,6 +8,7 @@ enum { LINK_WIRE, LINK_ENGINE };
 
 enum {
     V2L_PING = 0x01, V2L_INFO = 0x02, V2L_LIST = 0x10, V2L_READ = 0x11,
+    V2L_WRITE = 0x12, V2L_DELETE = 0x13,
 };
 
 #define V2L_MAX 1024

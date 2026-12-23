@@ -15,6 +15,7 @@ range (seeded, so runs repeat), to model a C3 busy with Wi-Fi.
 import argparse
 import os
 import random
+import re
 import struct
 import sys
 
@@ -26,6 +27,7 @@ MAX_PAYLOAD = 1024
 TURNAROUND = 600            # 50 us: wait after the request before the first response bit
 BIT_TIMEOUT = 600_000       # 50 ms: give up on an unacknowledged bit
 TIP, RING = 1, 2
+NAME_RE = re.compile(rb"[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,31}")   # no paths, no hidden files
 
 
 def crc16(data, crc=0xFFFF):
@@ -96,7 +98,7 @@ class C3Mock(LinkPeer):
         if cmd == 0x01:
             return response(0, p)
         if cmd == 0x02:
-            return response(0, b"esp32-c3 mock 0.1 (emulator)")
+            return response(0, b"esp32-c3 mock 0.2 (emulator)")
         if cmd == 0x10:
             lines = []
             for name in sorted(os.listdir(self.sd)):
@@ -108,14 +110,43 @@ class C3Mock(LinkPeer):
             if len(p) < 7:
                 return response(3, b"READ needs offset, length, name")
             off, n = struct.unpack(">IH", p[:6])
-            name = p[6:].decode("ascii", "replace")
-            path = os.path.join(self.sd, os.path.basename(name))
+            path = self.file(p[6:])
+            if path is None:
+                return response(3, b"bad file name")
             if not os.path.isfile(path):
                 return response(4, b"no such file")
             with open(path, "rb") as f:
                 f.seek(off)
                 return response(0, f.read(min(n, MAX_PAYLOAD)))
+        if cmd == 0x12:
+            if len(p) < 6 or len(p) < 5 + p[4]:
+                return response(3, b"WRITE needs offset, name length, name")
+            off, nl = struct.unpack(">IB", p[:5])
+            path = self.file(p[5:5 + nl])
+            if path is None:
+                return response(3, b"bad file name")
+            data = p[5 + nl:]
+            size = os.path.getsize(path) if os.path.isfile(path) else 0
+            if off not in (0, size):
+                return response(3, b"WRITE offset must be 0 or the file size")
+            with open(path, "wb" if off == 0 else "ab") as f:
+                f.write(data)
+            return response(0, struct.pack(">I", off + len(data)))
+        if cmd == 0x13:
+            path = self.file(p)
+            if path is None:
+                return response(3, b"bad file name")
+            if not os.path.isfile(path):
+                return response(4, b"no such file")
+            os.remove(path)
+            return response(0)
         return response(1, b"unknown command")
+
+    def file(self, name):
+        """Path of a file on the card, or None if the name is not allowed."""
+        if not NAME_RE.fullmatch(name):
+            return None
+        return os.path.join(self.sd, name.decode("ascii"))
 
     # --- byte engine mode -------------------------------------------------------
     def on_byte(self, t, b):

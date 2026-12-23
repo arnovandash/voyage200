@@ -53,5 +53,13 @@ response  76 'v' | status | len (16-bit, big-endian) | payload | crc (16-bit, bi
 | `$02` | INFO | none | ASCII description of the device |
 | `$10` | LIST | none | one line per file: `name size\n` |
 | `$11` | READ | offset (32-bit BE), length (16-bit BE, at most 1024), file name | the bytes read (shorter at the end of the file) |
+| `$12` | WRITE | offset (32-bit BE), name length (8-bit), file name, data | the file's new size (32-bit BE) |
+| `$13` | DELETE | file name | none |
 
-Planned: `WRITE`, `EXEC` support (load a program into RAM), network commands, and a memory monitor for remote debugging.
+**File names** are 1 to 32 characters from `A-Z a-z 0-9 _ - .`, not starting with `.`: no folders, so a name can never point outside the card. Anything else gets status 3.
+
+**WRITE** at offset 0 creates or replaces the file; at offset equal to the file's size it appends; any other offset gets status 3. Longer files are written as a first WRITE at 0 and appends, at most 1024 bytes of payload per request (so 1019 bytes of data minus the name length).
+
+**Programs** need no command of their own: the calculator READs a V2X file (`tools/mkv2x.py`) and loads it itself.
+
+Planned: network commands and a memory monitor for remote debugging.
