@@ -24,6 +24,8 @@
 #define P_LCD_RS       IO8(0x60001C)
 
 /* $700000 block */
+#define P_RTC_HI       IO8(0x700014)   /* RTC high byte (increments every 2^13 s) */
+#define P_RTC_LO       IO8(0x700015)   /* RTC low byte */
 #define P_LCD_WINDOW   IO8(0x700017)   /* LCD snoops writes to $4C00 + $1000 * (n & 3) */
 #define P_LCD_POWER    IO8(0x70001D)   /* :1 screen enable */
 #define P_POWER2       IO8(0x70001F)

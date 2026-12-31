@@ -14,6 +14,7 @@ enum {
 /* Modifier state is also exported: bit 0 2ND, 1 DIAMOND, 2 SHIFT, 3 HAND. */
 extern volatile uint8_t kbd_mods;
 extern volatile uint8_t kbd_matrix[10];     /* last stable scan, 1 = down */
+extern volatile uint8_t kbd_break;          /* set when DIAMOND+C (Ctrl-C) is pressed */
 
 void kbd_scan(void);        /* from the tick interrupt */
 int kbd_get(void);          /* next key code, or -1 */

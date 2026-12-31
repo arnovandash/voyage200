@@ -8,7 +8,7 @@ A minimal bare-metal OS for the TI Voyage 200 (HW2), written in C and 68000 asse
 brew install m68k-elf-gcc          # GCC 16.2 + binutils 2.47, about 180 MB
 make -C os                         # -> build/os/v200os.v2u (and .elf, .bin, .map), build/apps/*.v2x
 ./build/emu/v200emu build/os/v200os.v2u --seconds 2 --shot build/os/boot.png
-python3 os/tests/test_os.py        # 39 tests, through the emulator's control server
+python3 os/tests/test_os.py        # 60 tests, through the emulator's control server
 ```
 
 Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, then `python3 tools/v200ctl.py build/v200.sock "run 1" "type help" "press ENTER" "wait 0.3"` and `--ascii` to look at the screen.
@@ -38,16 +38,33 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 - **Examples:** `apps/hello.c` (argument, data with pointers, bss, writes `hello.out`, returns 42) and `apps/life.c` (Game of Life on a 120x64 grid of 2x2 pixels, about 230 ms per generation; `run life.v2x N` stops after N generations, the test checks the population against a Python model).
 - A program that hangs can only be stopped by resetting the calculator for now.
 
+## M1 (`v200os 0.4`, 2026-12-31): 60x21 VT100 console, input, ON unwind
+
+- **Console** (`src/console.c`, `src/font4x6.c`): defaults to **60×21** (4×6 cell) with `font [40|60]` to switch back to 40×16 (6×8 cell). Minimal VT100/ANSI CSI parser (`\r`, `\t`, `ESC[H`, `ESC[r;cH`, `ESC[2J`, `ESC[K`, `ESC[A/B/C/D`, `ESC[0m`/`ESC[7m` inverse video, `ESC[?25h/l`).
+- **Keyboard** (`src/kbd.c`): key repeat (~375 ms delay, 16 Hz rate), `DIAMOND` as `Ctrl` (`DIAMOND+C` sets `kbd_break` and prints `^C` at the prompt), `2ND+SPACE` as Tab (`\t`).
+- **Grayscale RAM** (`src/gray.h`): the two 3,840-byte planes moved out of kernel `.bss` to fixed addresses `$3C200` and `$3D100` (right below `STACK_RESERVE`).
+- **`ON`-key unwind** (`src/crt0.S`, `src/exec.c`): `irq6_entry` + `v2_setjmp`/`v2_longjmp` interrupts hung V2X programs cleanly and returns to the prompt (`interrupted`). Test app: `apps/hang.c`.
+
+## M2 (`v200os 0.5`, 2026-12-31): RTC, `/home` Flash FS, VFS & FDs
+
+- **RTC** (`src/rtc.c`, `src/irq.c`): 1 Hz hardware clock via Auto-Int 3; shell command `date [SEC]`.
+- **NOR Flash driver** (`src/flash.c`, `src/crt0.S`): `flash_prot_unlock`/`flash_prot_lock` in `.text.boot` (`$212000-$217FFF`); `flash_ram_erase`/`flash_ram_prog_word` executed from RAM (`.data`), with a hard bounds guard refusing writes/erases outside `$280000-$5FFFFF`.
+- **`/home` Flash FS** (`src/flashfs.c`): zero-RAM-table log-structured filesystem (`V2F1` headers, commit/alive flags, sector reclamation, `mkfs`).
+- **`/tmp` RAMFS** (`src/ramfs.c`): 4 slots × 1 KB (4 KB `.bss`).
+- **VFS & FDs** (`src/vfs.c`): 16 file descriptors (`0/1/2` = `/dev/tty`), `cwd` (default `/home`), mounts `/home`, `/tmp`, `/mnt/pi` (V2L), `/dev/tty`, `/dev/null`, `/bin`. Shell commands: `pwd`, `cd [DIR]`, `ls [DIR]`, `cat PATH`, `put PATH TEXT`, `save PATH ADDR LEN`, `rm PATH`, `run PATH [ARG]`, `mkfs`.
+- **`v2os_api` v2** (`src/api.h`): preserves all v1 fields and appends `rtc_now`, `rtc_set`, `open`, `close`, `read`, `write`, `lseek`, `unlink`.
+
 ## Memory map
 
 | Range | Use |
 |---|---|
 | `$000000-$0000FF` | vector table (copied from flash at boot) |
 | `$004C00-$005BFF` | LCD window (the HW2 LCD controller snoops writes here) |
-| `$005C00-` | `.data` and `.bss` |
-| after `.bss` to `$03DFFF` | programs loaded by `run` (`about` shows the exact range) |
+| `$005C00-` | `.data` (incl. flash RAM trampolines) and `.bss` (~13.5 KB total) |
+| after `.bss` to `$03DFFF` | programs loaded by `run` (`about` shows the exact range); grayscale planes at `$3C200`/`$3D100` |
 | `$03E000-$03FFFF` | stack (8 KB kept, starts at `$40000`, growing down) |
-| `$212000` | OS in flash: `$88`-byte TI header, then the vector table at `$212088` and the code |
+| `$212000-$27FFFF` | OS & XIP applets in flash (`$88`-byte TI header, then vector table at `$212088`) |
+| `$280000-$5FFFFF` | `/home` NOR flash filesystem (56 × 64 KB sectors, 3.5 MB) |
 
 ## OS file format
 
@@ -55,4 +72,4 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 
 ## Next
 
-The first real C3 firmware speaking V2L: files in the C3's own flash first, the SD module after (needs the link line voltage measured first). Then uploads from a phone over Wi-Fi.
+See `Labs/Voyage200/os-design.md` in Atlas: Milestone 3 (`vsh` shell & XIP coreutils) or porting `digipet-c89` onto `/home` + RTC, then `vi`, on-device `as68k`/`cc`, and Pwntatske (Pi Zero 2 W) integration over USB OTG + SilverLink.

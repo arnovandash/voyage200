@@ -3,10 +3,15 @@
 
 volatile uint8_t kbd_mods;
 volatile uint8_t kbd_matrix[10];
+volatile uint8_t kbd_break;
 
 static uint8_t last_scan[10];
 static volatile uint8_t queue[16];
 static volatile uint8_t q_head, q_tail;
+static uint8_t rep_row, rep_bit, rep_code, rep_cnt;
+
+#define REP_DELAY  48     /* ~375 ms at 128 Hz */
+#define REP_PERIOD  8     /* ~62 ms (16 Hz) */
 
 #define MOD_ROW 0
 #define MOD_MASK 0x0F     /* row 0 bits 3-0: HAND, SHIFT, DIAMOND, 2ND */
@@ -37,7 +42,7 @@ static uint8_t second(uint8_t k)
         case 'b': return '\''; case '.': return ':';  case ',': return '[';
         case '/': return ']';  case '(': return '{';  case ')': return '}';
         case '=': return '<';  case '^': return '>';  case '*': return '~';
-        case '-': return '`';
+        case '-': return '`';  case ' ': return '\t';
         default:  return k;
     }
 }
@@ -92,9 +97,30 @@ void kbd_scan(void)
             uint8_t k = base_map[r][b];
             if (!k) continue;
             uint8_t mods = kbd_matrix[MOD_ROW] & MOD_MASK;
-            if ((mods & 0x04) && k >= 'a' && k <= 'z') k = (uint8_t)(k - 32);   /* SHIFT */
-            else if (mods & 0x01) k = second(k);                               /* 2ND */
+            if (mods & 0x02) {                                                 /* DIAMOND = Ctrl */
+                if (k >= 'a' && k <= 'z') k = (uint8_t)(k - 'a' + 1);
+                if (k == 0x03) kbd_break = 1;
+            } else if ((mods & 0x04) && k >= 'a' && k <= 'z') {                /* SHIFT */
+                k = (uint8_t)(k - 32);
+            } else if (mods & 0x01) {                                          /* 2ND */
+                k = second(k);
+            }
             push(k);
+            rep_row = (uint8_t)r;
+            rep_bit = (uint8_t)b;
+            rep_code = k;
+            rep_cnt = 0;
+        }
+    }
+
+    if (rep_code) {
+        if (kbd_matrix[rep_row] & (uint8_t)(1u << rep_bit)) {
+            if (++rep_cnt >= REP_DELAY) {
+                push(rep_code);
+                rep_cnt = REP_DELAY - REP_PERIOD;
+            }
+        } else {
+            rep_code = 0;
         }
     }
 }

@@ -9,12 +9,16 @@
 #include "link.h"
 #include "file.h"
 #include "exec.h"
+#include "flashfs.h"
+#include "ramfs.h"
+#include "rtc.h"
+#include "vfs.h"
 
-#define OS_NAME "v200os 0.3"
+#define OS_NAME "v200os 0.5"
 
 extern char _image_end[], _bss_end[], _data_start[];
 
-static char line[CON_COLS];
+static char line[CON_MAX_COLS];
 static int line_len;
 
 static int split(char *s, char **argv, int max)
@@ -31,12 +35,62 @@ static int split(char *s, char **argv, int max)
 
 static void cmd_help(void)
 {
-    con_puts("help about uptime clear off gray\n"
-             "mem ADDR [LEN]   poke ADDR BYTE\n"
-             "link [wire|engine]  ping [N]  info\n"
-             "ls  cat NAME  rm NAME\n"
-             "put NAME TEXT  save NAME ADDR LEN\n"
-             "run NAME [ARG]\n");
+    con_puts("help about uptime date clear off gray font [40|60]\n"
+             "pwd  cd [DIR]  ls [DIR]  mkfs\n"
+             "cat PATH  put PATH TEXT  save PATH ADDR LEN  rm PATH\n"
+             "run PATH [ARG]  mem ADDR [LEN]  poke ADDR BYTE\n"
+             "link [wire|engine]  ping [N]  info\n");
+}
+
+static void cmd_date(int argc, char **argv)
+{
+    uint32_t s;
+    if (argc > 1) {
+        if (!parse_dec(argv[1], &s)) { con_puts("usage: date [SEC]\n"); return; }
+        rtc_set(s);
+    }
+    con_dec(rtc_now());
+    con_putc('\n');
+}
+
+static void cmd_pwd(void)
+{
+    con_puts(vfs_getcwd());
+    con_putc('\n');
+}
+
+static void cmd_cd(int argc, char **argv)
+{
+    const char *target = argc > 1 ? argv[1] : "/home";
+    if (vfs_chdir(target) != VFS_OK) {
+        con_puts("cd: no such directory\n");
+    }
+}
+
+static void list_cb(const char *name, uint32_t size, void *ctx)
+{
+    (void)ctx;
+    con_puts(name);
+    con_putc(' ');
+    con_dec(size);
+    con_putc('\n');
+}
+
+static void cmd_mkfs(void)
+{
+    if (ffs_format() == FFS_OK) con_puts("formatted /home\n");
+    else con_puts("mkfs: error\n");
+}
+
+static void cmd_font(int argc, char **argv)
+{
+    if (argc < 2) {
+        con_puts(con_mode == CON_MODE_60x21 ? "font: 60x21 (4x6)\n" : "font: 40x16 (6x8)\n");
+        return;
+    }
+    if (!strcmp(argv[1], "40")) con_set_mode(CON_MODE_40x16);
+    else if (!strcmp(argv[1], "60")) con_set_mode(CON_MODE_60x21);
+    else con_puts("usage: font [40|60]\n");
 }
 
 static void cmd_about(void)
@@ -119,8 +173,8 @@ static void cmd_gray(void)
         }
     for (int y = 0; y < LCD_H; y++) {
         int k = (y < 4 || y >= LCD_H - 4) ? 2 : (y >= 52 && y < 76) ? 1 : 0;
-        memcpy(gray_light + y * LCD_STRIDE, light[k], LCD_STRIDE);
-        memcpy(gray_dark + y * LCD_STRIDE, dark[k], LCD_STRIDE);
+        memcpy(GRAY_LIGHT + y * LCD_STRIDE, light[k], LCD_STRIDE);
+        memcpy(GRAY_DARK + y * LCD_STRIDE, dark[k], LCD_STRIDE);
     }
     uint32_t f0 = gray_frames;
     gray_on();
@@ -142,7 +196,7 @@ static void print_text(const uint8_t *p, uint16_t n)
 {
     for (uint16_t i = 0; i < n; i++) {
         char c = (char)p[i];
-        con_putc(c == '\n' || (c >= 0x20 && c < 0x7F) ? c : '.');
+        con_putc(c == '\n' || c == '\r' || c == '\t' || c == '\x1B' || (c >= 0x20 && c < 0x7F) ? c : '.');
     }
 }
 
@@ -181,72 +235,113 @@ static void cmd_simple(uint8_t cmd)
     if (r >= 0 && (!got || buf[got - 1] != '\n')) con_putc('\n');
 }
 
-static void cmd_cat(int argc, char **argv)
+static void vfs_status(int r)
 {
-    if (argc < 2) { con_puts("usage: cat NAME\n"); return; }
-    static uint8_t req[6 + 32];
-    size_t nl = strlen(argv[1]);
-    if (nl > 32) { con_puts("cat: name too long\n"); return; }
-    for (uint32_t off = 0;; ) {
-        req[0] = (uint8_t)(off >> 24); req[1] = (uint8_t)(off >> 16);
-        req[2] = (uint8_t)(off >> 8);  req[3] = (uint8_t)off;
-        req[4] = V2L_MAX >> 8; req[5] = V2L_MAX & 0xFF;
-        memcpy(req + 6, argv[1], nl);
-        uint16_t got;
-        int r = v2l_call(V2L_READ, req, (uint16_t)(6 + nl), buf, V2L_MAX, &got);
-        if (r) { link_status(r); if (r > 0) { print_text(buf, got); con_putc('\n'); } return; }
-        print_text(buf, got);
-        off += got;
-        if (got < V2L_MAX) break;
-    }
-}
-
-static void file_status(int r)
-{
-    if (r < 0) { con_puts("link: "); con_puts(v2l_error(r)); con_putc('\n'); }
+    if (r <= -200 && r > -300) { con_puts("device error "); con_dec((uint32_t)(-200 - r)); con_putc('\n'); }
+    else if (r == VFS_ENOENT) con_puts("no such file\n");
+    else if (r == VFS_EINVAL) con_puts("invalid path\n");
+    else if (r == VFS_ENOSPC) con_puts("no space\n");
+    else if (r == VFS_EROFS) con_puts("read-only\n");
+    else if (r <= VFS_EIO) { con_puts("vfs error "); con_dec((uint32_t)(-r)); con_putc('\n'); }
+    else if (r < 0) { con_puts("link: "); con_puts(v2l_error(r)); con_putc('\n'); }
     else if (r > 0) { con_puts("device error "); con_dec((uint32_t)r); con_putc('\n'); }
 }
 
-/* put NAME TEXT: TEXT is the rest of the line, written with a newline. */
+static void cmd_ls(int argc, char **argv)
+{
+    char abs[VFS_PATH_MAX];
+    const char *path = argc > 1 ? argv[1] : vfs_getcwd();
+    if (vfs_resolve(path, abs, sizeof abs) != VFS_OK) { con_puts("ls: invalid path\n"); return; }
+    if (!strcmp(abs, "/")) { con_puts("bin  dev  home  mnt  tmp\n"); return; }
+    if (!strcmp(abs, "/mnt")) { con_puts("pi\n"); return; }
+    if (!strcmp(abs, "/dev")) { con_puts("null  tty\n"); return; }
+    const char *rel = 0;
+    int m = vfs_mount_of(abs, &rel);
+    if (m == VFS_MNT_BIN) { con_puts("help about uptime date clear off gray font pwd cd ls cat put save rm run mkfs\n"); return; }
+    if (m == VFS_MNT_HOME) { ffs_list(list_cb, 0); return; }
+    if (m == VFS_MNT_TMP) { ramfs_list(list_cb, 0); return; }
+    if (m == VFS_MNT_PI) { cmd_simple(V2L_LIST); return; }
+    con_puts("ls: no such directory\n");
+}
+
+static void cmd_cat(int argc, char **argv)
+{
+    if (argc < 2) { con_puts("usage: cat PATH\n"); return; }
+    char abs[VFS_PATH_MAX];
+    if (vfs_resolve(argv[1], abs, sizeof abs) != VFS_OK) { vfs_status(VFS_EINVAL); return; }
+    const char *rel = 0;
+    int m = vfs_mount_of(abs, &rel);
+    if (m == VFS_MNT_PI) {
+        static uint8_t req[6 + 32];
+        size_t nl = strlen(rel);
+        if (!nl || nl > 32) { con_puts("cat: name too long\n"); return; }
+        for (uint32_t off = 0;; ) {
+            req[0] = (uint8_t)(off >> 24); req[1] = (uint8_t)(off >> 16);
+            req[2] = (uint8_t)(off >> 8);  req[3] = (uint8_t)off;
+            req[4] = V2L_MAX >> 8; req[5] = V2L_MAX & 0xFF;
+            memcpy(req + 6, rel, nl);
+            uint16_t got;
+            int r = v2l_call(V2L_READ, req, (uint16_t)(6 + nl), buf, V2L_MAX, &got);
+            if (r) { link_status(r); if (r > 0) { print_text(buf, got); con_putc('\n'); } return; }
+            print_text(buf, got);
+            off += got;
+            if (got < V2L_MAX) break;
+        }
+        return;
+    }
+    int fd = vfs_open(abs, VFS_O_RDONLY);
+    if (fd < 0) { vfs_status(fd); return; }
+    for (;;) {
+        int got = vfs_read(fd, buf, V2L_MAX);
+        if (got < 0) { vfs_status(got); break; }
+        if (got == 0) break;
+        print_text(buf, (uint16_t)got);
+    }
+    vfs_close(fd);
+}
+
+/* put PATH TEXT: TEXT is the rest of the line, written with a newline. */
 static void cmd_put(int argc, char **argv, char *end)
 {
-    if (argc < 3) { con_puts("usage: put NAME TEXT\n"); return; }
+    if (argc < 3) { con_puts("usage: put PATH TEXT\n"); return; }
     for (char *p = argv[2]; p < end; p++) if (!*p) *p = ' ';   /* undo split */
     *end = '\n';
-    int r = file_write(argv[1], 0, argv[2], (uint32_t)(end + 1 - argv[2]));
+    int r = vfs_write_all(argv[1], argv[2], (uint32_t)(end + 1 - argv[2]));
     *end = 0;
-    if (r) file_status(r);
+    if (r) vfs_status(r);
 }
 
 static void cmd_save(int argc, char **argv)
 {
     uint32_t addr, len;
     if (argc < 4 || !parse_hex(argv[2], &addr) || !parse_hex(argv[3], &len) || len > 0x40000) {
-        con_puts("usage: save NAME ADDR LEN (hex)\n");
+        con_puts("usage: save PATH ADDR LEN (hex)\n");
         return;
     }
     uint32_t t0 = ticks;
-    int r = file_write(argv[1], 0, (const void *)(uintptr_t)addr, len);
-    if (r) { file_status(r); return; }
+    int r = vfs_write_all(argv[1], (const void *)(uintptr_t)addr, len);
+    if (r) { vfs_status(r); return; }
     uint32_t ms = (ticks - t0) * 1000 / TICK_HZ;
     con_puts("saved "); con_dec(len); con_puts(" B in "); con_dec(ms); con_puts(" ms\n");
 }
 
 static void cmd_rm(int argc, char **argv)
 {
-    if (argc < 2) { con_puts("usage: rm NAME\n"); return; }
-    int r = file_delete(argv[1]);
-    if (r) file_status(r);
+    if (argc < 2) { con_puts("usage: rm PATH\n"); return; }
+    int r = vfs_unlink(argv[1]);
+    if (r) vfs_status(r);
 }
 
 static void cmd_run(int argc, char **argv)
 {
-    if (argc < 2) { con_puts("usage: run NAME [ARG]\n"); return; }
+    if (argc < 2) { con_puts("usage: run PATH [ARG]\n"); return; }
     int r = exec_load(argv[1]);
-    if (r <= EXEC_EFORMAT) { con_puts("run: "); con_puts(exec_error(r)); con_putc('\n'); return; }
-    if (r) { file_status(r); return; }
+    if (r == EXEC_EFORMAT || r == EXEC_EBIG) { con_puts("run: "); con_puts(exec_error(r)); con_putc('\n'); return; }
+    if (r) { vfs_status(r); return; }
     r = exec_run(argc > 2 ? argv[2] : "");
-    if (r) {
+    if (r == EXEC_EABORT) {
+        con_puts("interrupted\n");
+    } else if (r) {
         con_puts("exit ");
         if (r < 0) { con_putc('-'); r = -r; }
         con_dec((uint32_t)r); con_putc('\n');
@@ -262,7 +357,12 @@ static void run(char *s)
     if (!strcmp(argv[0], "help")) cmd_help();
     else if (!strcmp(argv[0], "about")) cmd_about();
     else if (!strcmp(argv[0], "uptime")) cmd_uptime();
+    else if (!strcmp(argv[0], "date")) cmd_date(argc, argv);
+    else if (!strcmp(argv[0], "pwd")) cmd_pwd();
+    else if (!strcmp(argv[0], "cd")) cmd_cd(argc, argv);
+    else if (!strcmp(argv[0], "mkfs")) cmd_mkfs();
     else if (!strcmp(argv[0], "clear")) con_clear();
+    else if (!strcmp(argv[0], "font")) cmd_font(argc, argv);
     else if (!strcmp(argv[0], "mem")) cmd_mem(argc, argv);
     else if (!strcmp(argv[0], "poke")) cmd_poke(argc, argv);
     else if (!strcmp(argv[0], "off")) cmd_off();
@@ -270,7 +370,7 @@ static void run(char *s)
     else if (!strcmp(argv[0], "link")) cmd_link(argc, argv);
     else if (!strcmp(argv[0], "ping")) cmd_ping(argc, argv);
     else if (!strcmp(argv[0], "info")) cmd_simple(V2L_INFO);
-    else if (!strcmp(argv[0], "ls")) cmd_simple(V2L_LIST);
+    else if (!strcmp(argv[0], "ls")) cmd_ls(argc, argv);
     else if (!strcmp(argv[0], "cat")) cmd_cat(argc, argv);
     else if (!strcmp(argv[0], "put")) cmd_put(argc, argv, end);
     else if (!strcmp(argv[0], "save")) cmd_save(argc, argv);
@@ -284,6 +384,7 @@ static void prompt(void) { con_puts("> "); line_len = 0; }
 void kmain(void)
 {
     con_init();
+    vfs_init();
     link_set_mode(LINK_WIRE);
     P_LCD_POWER |= 0x02;             /* screen on */
     irq_enable();
@@ -295,7 +396,11 @@ void kmain(void)
     for (;;) {
         int k = kbd_get();
         if (k < 0) { cpu_idle(); continue; }
-        if (k == K_ENTER) {
+        if (k == 0x03) {
+            kbd_break = 0;
+            con_puts("^C\n");
+            prompt();
+        } else if (k == K_ENTER) {
             con_putc('\n');
             line[line_len] = 0;
             run(line);
@@ -304,7 +409,7 @@ void kmain(void)
             if (line_len) { line_len--; con_putc('\b'); }
         } else if (k == K_CLEAR) {
             while (line_len) { line_len--; con_putc('\b'); }
-        } else if (k >= 0x20 && k < 0x7F && line_len < CON_COLS - 3) {
+        } else if (k >= 0x20 && k < 0x7F && line_len < con_cols - 3) {
             line[line_len++] = (char)k;
             con_putc((char)k);
         }

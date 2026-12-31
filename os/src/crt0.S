@@ -18,7 +18,7 @@ _vectors:
         .long   irq3_handler            | 27 auto-int 3: 1 Hz
         .long   irq4_handler            | 28 auto-int 4: link
         .long   irq5_handler            | 29 auto-int 5: programmable timer
-        .long   irq6_handler            | 30 auto-int 6: ON key
+        .long   irq6_entry              | 30 auto-int 6: ON key
         .long   irq7_handler            | 31 auto-int 7: vector table write
         .irp    n,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63
         .long   exc_\n
@@ -88,7 +88,7 @@ _start:
         bra.s   3b
 4:
         move.w  #0xFFFF,0x1A(%a5)       | acknowledge AI6 and AI2
-        move.b  #0x1B,0x15(%a5)         | OSC2 on, LCD on, $600017 timer on, AI3 off
+        move.b  #0x1F,0x15(%a5)         | OSC2 on, LCD on, $600017 timer on, AI3 (1 Hz) on
         jsr     kmain
 5:      stop    #0x2700
         bra.s   5b
@@ -106,3 +106,56 @@ exc_common:
         jsr     fatal_exception
 6:      stop    #0x2700
         bra.s   6b
+
+| ON key (auto-int 6): if a V2X program is running, rewrite the exception
+| frame so RTE unwinds through exec_abort back to the shell.
+        .globl  irq6_entry
+irq6_entry:
+        move.b  #1,on_pressed
+        clr.b   0x60001A                | ack AI6 (byte write)
+        tst.b   exec_running
+        beq.s   1f
+        clr.b   exec_running
+        move.w  #0x2000,(%sp)           | supervisor, interrupts on
+        move.l  #exec_abort,2(%sp)
+1:      rte
+
+| Minimal setjmp/longjmp for exec_run unwind. Buffer: 13 longs (pc + d2-d7/a2-a7).
+        .globl  v2_setjmp
+v2_setjmp:
+        move.l  4(%sp),%a0
+        move.l  (%sp),(%a0)
+        movem.l %d2-%d7/%a2-%a7,4(%a0)
+        moveq   #0,%d0
+        rts
+
+        .globl  v2_longjmp
+v2_longjmp:
+        move.l  4(%sp),%a0
+        move.l  8(%sp),%d0
+        bne.s   1f
+        moveq   #1,%d0
+1:      movem.l 4(%a0),%d2-%d7/%a2-%a7
+        move.l  (%a0),(%sp)
+        rts
+
+| HW2 flash Protection unlock/lock (must stay in .text.boot, $212000-$217FFF).
+        .globl  flash_prot_unlock
+flash_prot_unlock:
+        lea     0x1C5EA4,%a0
+        nop
+        nop
+        nop
+        move.w  #0x2700,%sr
+        move.w  %d0,(%a0)
+        rts
+
+        .globl  flash_prot_lock
+flash_prot_lock:
+        lea     0x1C5EA4,%a0
+        nop
+        nop
+        nop
+        move.w  #0x2700,%sr
+        move.w  (%a0),%d0
+        rts

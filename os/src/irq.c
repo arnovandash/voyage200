@@ -4,6 +4,7 @@
 #include "kbd.h"
 #include "gray.h"
 #include "hw.h"
+#include "rtc.h"
 
 volatile uint32_t ticks;
 volatile uint8_t on_pressed;
@@ -18,10 +19,9 @@ HANDLER void irq1_handler(void)        /* 256 Hz */
 }
 
 HANDLER void irq2_handler(void) { P_KEYCOLS = 0; }        /* keyboard: ack (we poll) */
-HANDLER void irq3_handler(void) { }
+HANDLER void irq3_handler(void) { rtc_secs++; }
 HANDLER void irq4_handler(void) { }                        /* link: not used yet */
 HANDLER void irq5_handler(void) { }
-HANDLER void irq6_handler(void) { on_pressed = 1; P_ONKEY = 0; }
 HANDLER void irq7_handler(void) { }
 
 static const char *exc_name(int v)

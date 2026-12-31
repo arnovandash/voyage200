@@ -17,7 +17,7 @@
 #pragma once
 #include <stdint.h>
 
-#define V2OS_API_VERSION 1
+#define V2OS_API_VERSION 2
 
 struct v2os_api {
     uint16_t version;
@@ -48,6 +48,16 @@ struct v2os_api {
      * (> 0, see docs/link-protocol.md) or a link error (< 0). */
     int (*file_read)(const char *name, uint32_t off, void *buf, uint32_t len, uint32_t *got);
     int (*file_write)(const char *name, uint32_t off, const void *buf, uint32_t len);
+
+    /* v2: hardware RTC (1 Hz) and VFS file descriptors (/home, /tmp, /mnt/pi, /dev) */
+    uint32_t (*rtc_now)(void);
+    void (*rtc_set)(uint32_t sec);
+    int (*open)(const char *path, int flags);
+    int (*close)(int fd);
+    int (*read)(int fd, void *buf, uint32_t len);
+    int (*write)(int fd, const void *buf, uint32_t len);
+    int (*lseek)(int fd, int32_t off, int whence);
+    int (*unlink)(const char *path);
 };
 
 #define V2X_ENTRY __attribute__((section(".text.entry"), used))

@@ -2,8 +2,10 @@
 #pragma once
 #include <stdint.h>
 
-/* Errors from exec_load (V2L statuses and link errors pass through unchanged). */
-enum { EXEC_EFORMAT = -100, EXEC_EBIG = -101 };
+/* Errors from exec_load / exec_run (V2L statuses and link errors pass through unchanged). */
+enum { EXEC_EFORMAT = -100, EXEC_EBIG = -101, EXEC_EABORT = -103 };
+
+extern volatile uint8_t exec_running;
 
 /* Loads NAME into the program area. Returns 0, an exec error, or a file error. */
 int exec_load(const char *name);

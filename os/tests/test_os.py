@@ -43,11 +43,20 @@ def symbol(name):
 
 
 CON = symbol("console_text")
+CON_ATTR = symbol("console_attr")
+CON_COLS_SYM = symbol("con_cols")
+CON_ROWS_SYM = symbol("con_rows")
+CON_MAX_COLS = 60
+
+
+def con_dims(emu):
+    return emu.read(CON_COLS_SYM, 1)[0], emu.read(CON_ROWS_SYM, 1)[0]
 
 
 def screen(emu):
-    raw = emu.read(CON, 16 * 40)
-    return [raw[r * 40:(r + 1) * 40].decode("ascii", "replace").rstrip() for r in range(16)]
+    cols, rows = con_dims(emu)
+    raw = emu.read(CON, rows * CON_MAX_COLS)
+    return [raw[r * CON_MAX_COLS:r * CON_MAX_COLS + cols].decode("ascii", "replace").rstrip() for r in range(rows)]
 
 
 def last_lines(emu, n):
@@ -73,8 +82,27 @@ emu.cmd("run 1")
 s = screen(emu)
 check("boots to its banner", s[0].startswith("v200os ") and s[0].endswith("for the TI Voyage 200"), s[0])
 check("shows a prompt", s[2] == ">", s[2])
+check("default console is 60x21", con_dims(emu) == (60, 21), str(con_dims(emu)))
 st = emu.cmd("status")
 check("screen on, not crashed, Protection locked again", st["lcd_on"] and not st["crashed"] and st["protection"], str(st))
+
+enter(emu, "font 40")
+check("font 40 switches to 40x16", con_dims(emu) == (40, 16), str(con_dims(emu)))
+enter(emu, "font 60")
+check("font 60 switches back to 60x21", con_dims(emu) == (60, 21), str(con_dims(emu)))
+
+# Key repeat (hold 'a' for 0.7s -> initial delay ~375ms, then repeats every ~62ms)
+enter(emu, "clear")
+emu.cmd("hold a")
+emu.cmd("wait 0.7")
+emu.cmd("release a")
+emu.cmd("wait 0.1")
+rep_line = last_lines(emu, 1)[0]
+check("key repeat produces multiple chars when held", rep_line.startswith("> aaa"), repr(rep_line))
+emu.cmd("press DIAMOND C")
+emu.cmd("wait 0.2")
+ctrl_lines = last_lines(emu, 2)
+check("DIAMOND+C (Ctrl-C) prints ^C and re-prompts", ctrl_lines[0].endswith("^C") and ctrl_lines[1] == ">", str(ctrl_lines))
 
 enter(emu, "mem 212088 8")
 check("mem dumps the vector table (SSP $40000, PC $212188)",
@@ -104,15 +132,71 @@ except (IndexError, ValueError):
     secs = -1
 check("uptime follows emulated time (256 Hz tick)", abs(secs - t0) < 0.3, f"{up} vs {t0:.2f} s")
 
-for _ in range(20):
+for _ in range(25):
     enter(emu, "help")
 s = screen(emu)
-check("console scrolls", s[-1] == ">" and s[-2] == "run NAME [ARG]", str(s[-3:]))
+check("console scrolls", s[-1] == ">" and s[-2].startswith("link "), str(s[-3:]))
 
 enter(emu, "about")
 about = last_lines(emu, 5)
-check("about fits in 40 columns (no wrap)", about[1].startswith("code $212088-$") and about[2].startswith("data $005C00-")
-      and about[3].startswith("programs $") and about[3].endswith("-$03DFFF"), str(about))
+check("about fits in 60 columns and RAM under 20 KB",
+      about[1].startswith("code $212088-$") and about[2].startswith("data $005C00-$009")
+      and about[3].startswith("programs $009") and about[3].endswith("-$03DFFF"), str(about))
+
+# --- Milestone 2: RTC, /home Flash FS, /tmp RAMFS, offline V2X ----------------------
+enter(emu, "pwd")
+check("pwd defaults to /home", last_lines(emu, 2)[0] == "/home", str(last_lines(emu, 2)))
+enter(emu, "cd /tmp")
+enter(emu, "pwd")
+check("cd /tmp works", last_lines(emu, 2)[0] == "/tmp", str(last_lines(emu, 2)))
+enter(emu, "put a.txt temp data")
+enter(emu, "cat a.txt")
+check("/tmp RAMFS put/cat", last_lines(emu, 2)[0] == "temp data", str(last_lines(emu, 2)))
+enter(emu, "rm a.txt")
+enter(emu, "cat a.txt")
+check("/tmp RAMFS rm", last_lines(emu, 2)[0] == "no such file", str(last_lines(emu, 2)))
+
+enter(emu, "cd /home")
+enter(emu, "put note.txt hello flash")
+enter(emu, "ls")
+check("/home Flash FS put/ls", last_lines(emu, 2)[0].startswith("note.txt "), str(last_lines(emu, 2)))
+enter(emu, "cat note.txt")
+check("/home Flash FS cat", last_lines(emu, 2)[0] == "hello flash", str(last_lines(emu, 2)))
+enter(emu, "put note.txt updated flash")
+enter(emu, "cat note.txt")
+check("/home Flash FS overwrite", last_lines(emu, 2)[0] == "updated flash", str(last_lines(emu, 2)))
+enter(emu, "rm note.txt")
+enter(emu, "cat note.txt")
+check("/home Flash FS rm", last_lines(emu, 2)[0] == "no such file", str(last_lines(emu, 2)))
+
+# RTC (1 Hz AI3)
+enter(emu, "date 1700000000")
+check("date sets RTC", last_lines(emu, 2)[0] == "1700000000", str(last_lines(emu, 2)))
+emu.cmd("wait 2.1")
+enter(emu, "date")
+dval = int(last_lines(emu, 2)[0]) if last_lines(emu, 2)[0].isdigit() else 0
+check("date increments with 1 Hz RTC", dval >= 1700000001, str(last_lines(emu, 2)))
+
+# Offline V2X execution from /home (no link connected)
+hello_bytes = open(os.path.join(ROOT, "build/apps/hello.v2x"), "rb").read()
+emu.cmd(f"write 30000 {hello_bytes.hex()}")
+enter(emu, f"save /home/hello.v2x 30000 {len(hello_bytes):X}")
+emu.cmd("type run /home/hello.v2x offline")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.4")
+off_lines = last_lines(emu, 6)
+check("offline run /home/hello.v2x loads and executes with no link",
+      "arg: offline" in off_lines and "counter 6, api v2" in off_lines,
+      str(off_lines))
+
+# Flash persistence across reboot + Protection re-locked
+enter(emu, "put persist.txt survives reboot")
+st = emu.cmd("status")
+check("Protection stays locked after Flash writes", st["protection"], str(st))
+emu.cmd("reset")
+emu.cmd("run 1")
+enter(emu, "cat /home/persist.txt")
+check("/home Flash FS persists across reset", last_lines(emu, 2)[0] == "survives reboot", str(last_lines(emu, 2)))
 
 enter(emu, "off")
 emu.cmd("wait 1")
@@ -127,6 +211,7 @@ check("ON wakes it, screen back on", not st["sleeping"] and st["lcd_on"] and las
 # --- link to the ESP32-C3 mock -----------------------------------------------------
 SD = os.path.join(ROOT, "esp32/mock/sd")
 
+enter(emu, "cd /mnt/pi")
 enter(emu, "info")
 check("no device: link times out cleanly", last_lines(emu, 2)[0] == "link: timeout (is the device connected?)",
       str(last_lines(emu, 2)))
@@ -146,7 +231,7 @@ emu.cmd("type cat long.txt")
 emu.cmd("press ENTER")
 emu.cmd("wait 3")
 reads = [c for c, _ in mock.requests[n0:] if c == 0x11]
-check("long file comes in 1 KB chunks (3 READs)", len(reads) == 3 and last_lines(emu, 3)[0].startswith("Line 040 "),
+check("long file comes in 1 KB chunks (3 READs)", len(reads) == 3 and last_lines(emu, 2)[0].startswith("Line 040 "),
       f"{len(reads)} reads, {last_lines(emu, 2)}")
 enter(emu, "cat nothere.txt")
 check("device errors are shown", last_lines(emu, 2)[0] == "device error 4: no such file", str(last_lines(emu, 2)))
@@ -206,10 +291,30 @@ def life_model(gens, w=120, h=64):
 card = tempfile.mkdtemp(prefix="v200sd")
 for f in os.listdir(SD):
     shutil.copy(os.path.join(SD, f), card)
-for f in ("hello.v2x", "life.v2x"):
+for f in ("hello.v2x", "life.v2x", "hang.v2x"):
     shutil.copy(os.path.join(ROOT, "build/apps", f), card)
+with open(os.path.join(card, "vt.txt"), "wb") as vf:
+    vf.write(b"\x1b[2J\x1b[2;5H\x1b[7mHI\x1b[0m\n")
 c3 = C3Mock(os.path.join(tmp, "c3card"), card).start()
 emu.cmd(f"link {c3.path}")
+
+enter(emu, "cat vt.txt")
+vt_s = screen(emu)
+vt_attr = emu.read(CON_ATTR + 1 * CON_MAX_COLS + 4, 3)
+check("VT100: ESC[2J, ESC[2;5H, ESC[7m inverse, ESC[0m",
+      vt_s[1][4:6] == "HI" and vt_attr[0] == 1 and vt_attr[1] == 1 and vt_attr[2] == 0,
+      f"row1={vt_s[1]!r} attr={list(vt_attr)}")
+
+emu.cmd("type run hang.v2x")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.3")
+emu.cmd("on")
+emu.cmd("wait 0.3")
+hang_lines = last_lines(emu, 3)
+check("ON key interrupts a hung program cleanly",
+      "interrupted" in hang_lines and hang_lines[-1] == ">", str(hang_lines))
+enter(emu, "uptime")
+check("shell responds after ON unwind", last_lines(emu, 2)[0].startswith("up "), str(last_lines(emu, 2)))
 
 enter(emu, "clear")
 emu.cmd("type run hello.v2x world")
@@ -218,7 +323,7 @@ out = wait_for("exit ", 5)
 lines = last_lines(emu, 7)
 check("run: hello.v2x loads, runs and returns 42",
       lines[:6] == ["> run hello.v2x world", "hello from a program!", "arg: world", "zero one two three",
-                    "counter 6, api v1", "exit 42"], str(lines))
+                    "counter 6, api v2", "exit 42"], str(lines))
 out_path = os.path.join(card, "hello.out")
 check("a program can write a file to the C3",
       os.path.isfile(out_path) and open(out_path, "rb").read() == b"hello was here\n")
@@ -228,7 +333,7 @@ emu.cmd("type run hello.v2x")
 emu.cmd("press ENTER")
 wait_for("exit ", 5)
 lines = last_lines(emu, 7)
-check("run again: bss cleared, no argument", lines[2:5] == ["arg: (none)", "zero one two three", "counter 6, api v1"],
+check("run again: bss cleared, no argument", lines[2:5] == ["arg: (none)", "zero one two three", "counter 6, api v2"],
       str(lines))
 
 enter(emu, "run hello.txt")
@@ -260,7 +365,7 @@ check("rm deletes a file", not os.path.exists(note) and last_lines(emu, 1)[0] ==
 enter(emu, "rm note.txt")
 check("rm of a missing file shows the device error", last_lines(emu, 2)[0] == "device error 4", str(last_lines(emu, 2)))
 enter(emu, "put ../escape.txt x")
-check("names with paths are refused by the device", last_lines(emu, 2)[0] == "device error 3"
+check("names with paths are refused", last_lines(emu, 2)[0] in ("device error 3", "no such file", "invalid path")
       and not os.path.exists(os.path.join(card, "..", "escape.txt")), str(last_lines(emu, 2)))
 
 enter(emu, "link engine")
