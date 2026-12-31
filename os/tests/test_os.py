@@ -314,6 +314,70 @@ enter(emu, "cat /home/ed.txt")
 check("vi dd + p swaps lines and saves", last_lines(emu, 3)[:2] == ["world", "hello"], str(last_lines(emu, 4)))
 enter(emu, "rm /home/ed.txt")
 
+# --- Milestone 5: on-device as68k + cc --------------------------------------------
+# Standalone 68000 assembly -> V2X -> run offline
+asm_src = (
+    ".text\n"
+    "  moveq #42,d0\n"
+    "  rts\n"
+)
+emu.cmd(f"write 30000 {asm_src.encode('ascii').hex()}")
+enter(emu, f"save /home/t.s 30000 {len(asm_src):X}")
+enter(emu, "as /home/t.s -o /home/t.v2x")
+check("as68k assembles /home/t.s to /home/t.v2x", last_lines(emu, 2)[0].startswith("ok "), str(last_lines(emu, 2)))
+emu.cmd("type ./t.v2x")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.3")
+check("assembled t.v2x runs offline and returns 42", last_lines(emu, 2)[0] == "exit 42", str(last_lines(emu, 3)))
+
+# Standalone C-subset -> as68k -> V2X -> run offline
+c_src = (
+    "int fib(int n) {\n"
+    "  int a = 0;\n"
+    "  int b = 1;\n"
+    "  int i = 0;\n"
+    "  int t = 0;\n"
+    "  while (i < n) {\n"
+    "    t = a + b;\n"
+    "    a = b;\n"
+    "    b = t;\n"
+    "    i++;\n"
+    "  }\n"
+    "  return a;\n"
+    "}\n"
+    "int main(char *arg) {\n"
+    "  int r = fib(10);\n"
+    "  puts(\"fib=\");\n"
+    "  print_dec(r);\n"
+    "  putc('\\n');\n"
+    "  return r;\n"
+    "}\n"
+)
+emu.cmd(f"write 30000 {c_src.encode('ascii').hex()}")
+enter(emu, f"save /home/fib.c 30000 {len(c_src):X}")
+emu.cmd("type cc /home/fib.c -o /home/fib.v2x")
+emu.cmd("press ENTER")
+emu.cmd("wait 1.0")
+check("cc compiles /home/fib.c to /home/fib.v2x", last_lines(emu, 2)[0].startswith("ok "), str(last_lines(emu, 2)))
+emu.cmd("type ./fib.v2x")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.5")
+fib_lines = last_lines(emu, 3)
+check("compiled fib.v2x prints fib=55 and exits 55",
+      "fib=55" in fib_lines and "exit 55" in fib_lines, str(fib_lines))
+
+# Compiler error reporting
+bad_c = "int main() { return @; }\n"
+emu.cmd(f"write 30000 {bad_c.encode('ascii').hex()}")
+enter(emu, f"save /home/bad.c 30000 {len(bad_c):X}")
+enter(emu, "cc /home/bad.c -o /home/bad.v2x")
+check("cc reports line error cleanly", last_lines(emu, 2)[0].startswith("cc: line 1:"), str(last_lines(emu, 2)))
+enter(emu, "rm /home/t.s")
+enter(emu, "rm /home/t.v2x")
+enter(emu, "rm /home/fib.c")
+enter(emu, "rm /home/fib.v2x")
+enter(emu, "rm /home/bad.c")
+
 enter(emu, "off")
 emu.cmd("wait 1")
 st = emu.cmd("status")

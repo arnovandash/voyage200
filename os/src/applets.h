@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define OS_NAME "v200os 0.7"
+#define OS_NAME "v200os 0.8"
 
 struct applet {
     const char *name;

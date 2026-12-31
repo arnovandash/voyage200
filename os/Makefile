@@ -14,7 +14,7 @@ LDFLAGS := -mcpu=68000 -nostdlib -T link.ld -Wl,--gc-sections -Wl,-Map=$(BUILD)/
 
 SRCS    := src/crt0.S src/gray_copy.S src/link_wire.S src/kernel.c src/console.c src/font.c src/font4x6.c src/kbd.c src/irq.c \
            src/lib.c src/gray.c src/link.c src/file.c src/exec.c src/rtc.c src/flash.c src/flashfs.c src/ramfs.c src/vfs.c \
-           src/applets.c src/shell.c src/vi.c
+           src/applets.c src/shell.c src/vi.c src/as68k.c src/cc.c
 OBJS    := $(patsubst src/%,$(BUILD)/%.o,$(SRCS))
 
 APPBUILD := ../build/apps

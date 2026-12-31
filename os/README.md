@@ -8,7 +8,7 @@ A minimal bare-metal OS for the TI Voyage 200 (HW2), written in C and 68000 asse
 brew install m68k-elf-gcc          # GCC 16.2 + binutils 2.47, about 180 MB
 make -C os                         # -> build/os/v200os.v2u (and .elf, .bin, .map), build/apps/*.v2x
 ./build/emu/v200emu build/os/v200os.v2u --seconds 2 --shot build/os/boot.png
-python3 os/tests/test_os.py        # 60 tests, through the emulator's control server
+python3 os/tests/test_os.py        # 81 tests, through the emulator's control server
 ```
 
 Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, then `python3 tools/v200ctl.py build/v200.sock "run 1" "type help" "press ENTER" "wait 0.3"` and `--ascii` to look at the screen.
@@ -54,6 +54,12 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 - **VFS & FDs** (`src/vfs.c`): 16 file descriptors (`0/1/2` = `/dev/tty`), `cwd` (default `/home`), mounts `/home`, `/tmp`, `/mnt/pi` (V2L), `/dev/tty`, `/dev/null`, `/bin`. Shell commands: `pwd`, `cd [DIR]`, `ls [DIR]`, `cat PATH`, `put PATH TEXT`, `save PATH ADDR LEN`, `rm PATH`, `run PATH [ARG]`, `mkfs`.
 - **`v2os_api` v2** (`src/api.h`): preserves all v1 fields and appends `rtc_now`, `rtc_set`, `open`, `close`, `read`, `write`, `lseek`, `unlink`.
 
+## M3–M5 (`v200os 0.6`–`0.8`, 2026-12-31): `vsh`, coreutils, `vi`, `as68k`, `cc`
+
+- **M3 (`v200os 0.6`):** Flash-XIP `applets[]` table (`src/applets.c`) and `vsh` shell (`src/shell.c`): history ring (Up/Down), line editing (Left/Right/Ctrl-A/Ctrl-E), Tab completion, `<`/`>`/`>>` redirection, sequential `/tmp/_p0`/`_p1` pipes (`|`), direct `./prog` V2X exec, coreutils (`echo`, `head`, `tail`, `cp`, `mv`, `grep`, `wc`, `hexdump`, `df`, `free`, `uname`).
+- **M4 (`v200os 0.7`):** Mini-Vim modal editor (`src/vi.c`): 64 KB gap buffer + 32 KB undo + 1 KB yank in the exec arena, Normal/Insert/Command/Search modes, inverted VT100 status bar, auto-indent.
+- **M5 (`v200os 0.8`):** On-device 2-pass 68000 assembler (`src/as68k.c`, `as SRC [-o OUT.V2X]`) + single-pass C-subset compiler (`src/cc.c`, `cc [-S] SRC.C [-o OUT.V2X]`) emitting relocatable `.v2x` binaries with built-in `v2os_api` v2 wrappers (`puts`, `putc`, `print_dec`, `print_hex`, `open`/`read`/`write`/`close`/`unlink`, `rtc_now`). All tables/buffers live in the exec arena.
+
 ## Memory map
 
 | Range | Use |
@@ -72,4 +78,4 @@ Interactive: `./build/emu/v200emu build/os/v200os.v2u --serve build/v200.sock`, 
 
 ## Next
 
-See `Labs/Voyage200/os-design.md` in Atlas: Milestone 3 (`vsh` shell & XIP coreutils) or porting `digipet-c89` onto `/home` + RTC, then `vi`, on-device `as68k`/`cc`, and Pwntatske (Pi Zero 2 W) integration over USB OTG + SilverLink.
+Milestones 1–5 are complete (`v200os 0.8`, 81/81 OS tests passing). Next: port `digipet-c89` onto `/home` + RTC, optional interactive SDL window for `v200emu`, and M6 Pwntatske (Pi Zero 2 W) `v2l-daemon` integration over USB OTG + SilverLink.
