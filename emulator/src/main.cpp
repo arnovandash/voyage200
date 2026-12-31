@@ -7,6 +7,9 @@
 //
 // --serve SOCKET    headless control server on a Unix socket (see server.h)
 // --link SOCKET     VIRTUAL_LINK: connect the link port to a peer (see link.h)
+// --gui             open an interactive SDL2 window
+// --scale N         window scale factor for --gui (default 4)
+// --gray            start --gui with frame-averaged grayscale
 //
 // --seconds S      run S emulated seconds (default 30)
 // --trace N        disassemble the first N instructions (default 0)
@@ -24,6 +27,9 @@
 #include "script.h"
 #include "server.h"
 #include "osfile.h"
+#ifdef V200_HAVE_SDL2
+#include "gui.h"
+#endif
 
 #include <string>
 
@@ -43,7 +49,8 @@ int main(int argc, char **argv)
     double seconds = 30, onAt = -1, logFrom = -1;
     long traceN = 0;
     const char *saveFlash = nullptr, *saveRam = nullptr, *scriptFile = nullptr, *doText = nullptr, *shot = nullptr;
-    bool quiet = false, seconds_given = false;
+    bool quiet = false, seconds_given = false, gui = false, gray = false;
+    int scale = 4;
     for (int i = 2; i < argc; i++) {
         auto arg = [&](const char *name) { return !std::strcmp(argv[i], name) && i + 1 < argc; };
         if (arg("--seconds")) { seconds = std::atof(argv[++i]); seconds_given = true; }
@@ -55,6 +62,9 @@ int main(int argc, char **argv)
         else if (arg("--script")) scriptFile = argv[++i];
         else if (arg("--do")) doText = argv[++i];
         else if (arg("--shot")) shot = argv[++i];
+        else if (arg("--scale")) scale = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--gui")) gui = true;
+        else if (!std::strcmp(argv[i], "--gray")) gray = true;
         else if (!std::strcmp(argv[i], "--quiet")) quiet = true;
         else if (!std::strcmp(argv[i], "--dasm")) i += 2;
         else if (!std::strcmp(argv[i], "--serve")) i += 1;
@@ -108,6 +118,25 @@ int main(int argc, char **argv)
         bool ok = scriptFile ? script.runFile(scriptFile) : script.runText(doText);
         if (!ok) return 1;
         end = m.cpu.getClock() + (seconds_given ? moira::i64(seconds * hz) : 0);
+    }
+    if (gui) {
+#ifdef V200_HAVE_SDL2
+        m.bus.traceIo = false;
+        int rc = v200::runGui(m, scale, gray);
+        if (shot && m.savePng(shot, scale, gray)) std::printf("screenshot saved to %s\n", shot);
+        if (saveRam) {
+            if (FILE *f = std::fopen(saveRam, "wb")) {
+                std::fwrite(m.bus.ram.data(), 1, m.bus.ram.size(), f);
+                std::fclose(f);
+                std::printf("RAM saved to %s\n", saveRam);
+            }
+        }
+        if (saveFlash && m.saveFlashImage(saveFlash)) std::printf("flash image saved to %s\n", saveFlash);
+        return rc;
+#else
+        std::fprintf(stderr, "error: this v200emu build was compiled without SDL2 support (--gui unavailable)\n");
+        return 2;
+#endif
     }
     while (m.cpu.getClock() < end) {
         auto c = m.cpu.getClock();
