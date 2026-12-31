@@ -13,6 +13,7 @@
 #include "ramfs.h"
 #include "rtc.h"
 #include "vfs.h"
+#include "vi.h"
 
 extern char _image_end[], _bss_end[], _data_start[];
 
@@ -67,7 +68,7 @@ static int cmd_help(int argc, char **argv)
     (void)argc; (void)argv;
     out_puts("help about uname free df uptime date clear off gray font\n"
              "pwd cd ls mkfs echo cat head tail grep wc hexdump\n"
-             "cp mv rm put save run mem poke link ping info\n");
+             "cp mv rm put save run vi mem poke link ping info\n");
     return 0;
 }
 
@@ -685,6 +686,7 @@ const struct applet applets[] = {
     { "put",     cmd_put },
     { "save",    cmd_save },
     { "run",     cmd_run },
+    { "vi",      cmd_vi },
     { "mem",     cmd_mem },
     { "poke",    cmd_poke },
     { "off",     cmd_off },
