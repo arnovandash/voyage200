@@ -366,3 +366,27 @@ int vfs_write_all(const char *path, const void *buf, uint32_t len)
         default: return VFS_ENOENT;
     }
 }
+
+int vfs_set_stdio(int std_fd, int target_fd)
+{
+    if ((std_fd != 0 && std_fd != 1) || target_fd < 3 || target_fd >= VFS_MAX_FDS || !fds[target_fd].used)
+        return VFS_EBADF;
+    fds[std_fd] = fds[target_fd];
+    if (home_wbuf_fd == target_fd) home_wbuf_fd = (int8_t)std_fd;
+    memset(&fds[target_fd], 0, sizeof fds[target_fd]);
+    return VFS_OK;
+}
+
+void vfs_reset_stdio(void)
+{
+    for (int i = 0; i < 2; i++) {
+        if (fds[i].mnt == VFS_MNT_HOME && fds[i].dirty) {
+            ffs_write(fds[i].name, home_wbuf, fds[i].wlen);
+            if (home_wbuf_fd == i) home_wbuf_fd = -1;
+        }
+        memset(&fds[i], 0, sizeof fds[i]);
+        fds[i].used = 1;
+        fds[i].mnt = VFS_MNT_DEV_TTY;
+        fds[i].flags = VFS_O_RDWR;
+    }
+}

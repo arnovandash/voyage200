@@ -16,3 +16,4 @@ int ramfs_read(const char *name, uint32_t off, void *buf, uint32_t len, uint32_t
 int ramfs_write(const char *name, uint32_t off, const void *buf, uint32_t len, int trunc);
 int ramfs_delete(const char *name);
 int ramfs_list(void (*cb)(const char *name, uint32_t size, void *ctx), void *ctx);
+int ramfs_stats(uint32_t *used_slots, uint32_t *used_bytes);

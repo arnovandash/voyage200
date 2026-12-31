@@ -87,3 +87,14 @@ int ramfs_list(void (*cb)(const char *name, uint32_t size, void *ctx), void *ctx
     }
     return RAMFS_OK;
 }
+
+int ramfs_stats(uint32_t *used_slots, uint32_t *used_bytes)
+{
+    uint32_t ns = 0, nb = 0;
+    for (int i = 0; i < RAMFS_SLOTS; i++) {
+        if (slots[i].used) { ns++; nb += slots[i].len; }
+    }
+    if (used_slots) *used_slots = ns;
+    if (used_bytes) *used_bytes = nb;
+    return RAMFS_OK;
+}

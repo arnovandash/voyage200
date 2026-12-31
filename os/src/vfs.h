@@ -67,3 +67,8 @@ int vfs_unlink(const char *path);
 
 /* Direct whole-file write (handles large files on /home without the 2 KB FD buffer). */
 int vfs_write_all(const char *path, const void *buf, uint32_t len);
+
+/* Redirect fd 0 (stdin) or fd 1 (stdout) to an open target_fd (moves descriptor),
+ * and restore default /dev/tty bindings after a command or pipeline finishes. */
+int vfs_set_stdio(int std_fd, int target_fd);
+void vfs_reset_stdio(void);

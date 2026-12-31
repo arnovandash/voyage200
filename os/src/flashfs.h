@@ -29,4 +29,5 @@ int ffs_read(const char *name, uint32_t off, void *buf, uint32_t len, uint32_t *
 int ffs_write(const char *name, const void *buf, uint32_t len);
 int ffs_delete(const char *name);
 int ffs_list(void (*cb)(const char *name, uint32_t size, void *ctx), void *ctx);
+int ffs_stats(uint32_t *live_files, uint32_t *live_bytes, uint32_t *used_sectors);
 int ffs_format(void);

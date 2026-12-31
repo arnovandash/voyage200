@@ -190,6 +190,35 @@ int ffs_list(void (*cb)(const char *name, uint32_t size, void *ctx), void *ctx)
     return FFS_OK;
 }
 
+int ffs_stats(uint32_t *live_files, uint32_t *live_bytes, uint32_t *used_sectors)
+{
+    uint32_t nf = 0, nb = 0, us = 0;
+    for (uint32_t s = 0; s < FLASH_FS_SECTORS; s++) {
+        uint32_t base = FLASH_FS_BASE + s * FLASH_SECTOR_SIZE;
+        uint32_t end  = base + FLASH_SECTOR_SIZE;
+        uint32_t off  = base;
+        int any = 0;
+        while (off + HDR_SIZE <= end) {
+            const struct ffs_hdr *h = (const struct ffs_hdr *)(uintptr_t)off;
+            if (h->magic == 0xFFFFFFFFu) break;
+            if (h->magic != FFS_MAGIC) break;
+            uint32_t rec_size = HDR_SIZE + align2(h->data_len);
+            if (rec_size < HDR_SIZE || off + rec_size > end) break;
+            any = 1;
+            if (is_live(h)) {
+                nf++;
+                nb += h->data_len;
+            }
+            off += rec_size;
+        }
+        if (any) us++;
+    }
+    if (live_files)   *live_files = nf;
+    if (live_bytes)   *live_bytes = nb;
+    if (used_sectors) *used_sectors = us;
+    return FFS_OK;
+}
+
 int ffs_format(void)
 {
     for (uint32_t s = 0; s < FLASH_FS_SECTORS; s++) {

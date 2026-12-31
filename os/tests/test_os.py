@@ -64,8 +64,32 @@ def last_lines(emu, n):
     return rows[-n:]
 
 
+# Custom 2ND layer map from os/src/kbd.c for characters v200emu's `type` lacks.
+SECOND_KEYS = {
+    "?": "Q", "!": "W", "@": "R", "#": "T", "$": "S", "%": "D",
+    "&": "H", "\\": "X", "_": "P", "|": "K", ";": "M", '"': "L",
+    "'": "B", ":": ".", "[": ",", "]": "/", "{": "(", "}": ")",
+    "<": "=", ">": "^", "~": "*", "`": "-", "\t": "SPACE",
+}
+
+
+def type_text(emu, text):
+    buf = ""
+    for ch in text:
+        if ch == "\n":
+            if buf: emu.cmd(f"type {buf}"); buf = ""
+            emu.cmd("press ENTER")
+        elif ch in SECOND_KEYS:
+            if buf: emu.cmd(f"type {buf}"); buf = ""
+            emu.cmd(f"press 2ND {SECOND_KEYS[ch]}")
+        else:
+            buf += ch
+    if buf:
+        emu.cmd(f"type {buf}")
+
+
 def enter(emu, text):
-    emu.cmd(f"type {text}")
+    type_text(emu, text)
     emu.cmd("press ENTER")
     emu.cmd("wait 0.2")
 
@@ -135,7 +159,7 @@ check("uptime follows emulated time (256 Hz tick)", abs(secs - t0) < 0.3, f"{up}
 for _ in range(25):
     enter(emu, "help")
 s = screen(emu)
-check("console scrolls", s[-1] == ">" and s[-2].startswith("link "), str(s[-3:]))
+check("console scrolls", s[-1] == ">" and s[-2].startswith("cp mv rm"), str(s[-3:]))
 
 enter(emu, "about")
 about = last_lines(emu, 5)
@@ -197,6 +221,58 @@ emu.cmd("reset")
 emu.cmd("run 1")
 enter(emu, "cat /home/persist.txt")
 check("/home Flash FS persists across reset", last_lines(emu, 2)[0] == "survives reboot", str(last_lines(emu, 2)))
+
+# --- Milestone 3: vsh shell & XIP coreutils ---------------------------------------
+enter(emu, "uname")
+check("uname reports v200os 0.6 m68k", last_lines(emu, 2)[0].startswith("v200os 0.6 m68k"), str(last_lines(emu, 2)))
+enter(emu, "free")
+check("free reports kernel/arena/stack", "arena" in last_lines(emu, 3)[0], str(last_lines(emu, 4)))
+enter(emu, "df")
+check("df reports /home and /tmp", last_lines(emu, 2)[0].startswith("/tmp"), str(last_lines(emu, 3)))
+
+enter(emu, "echo line one > /home/sh.txt")
+enter(emu, "echo line two >> /home/sh.txt")
+enter(emu, "echo line three >> /home/sh.txt")
+enter(emu, "cat < /home/sh.txt")
+check("echo > >> and cat < redirection", last_lines(emu, 2)[0] == "line three", str(last_lines(emu, 4)))
+enter(emu, "cat /home/sh.txt | grep two")
+check("pipeline cat | grep", last_lines(emu, 2)[0] == "line two", str(last_lines(emu, 2)))
+enter(emu, "cat /home/sh.txt | wc")
+check("pipeline cat | wc", last_lines(emu, 2)[0] == "3 6 29", str(last_lines(emu, 2)))
+enter(emu, "head -n 2 /home/sh.txt")
+check("head -n 2", last_lines(emu, 2)[0] == "line two", str(last_lines(emu, 3)))
+enter(emu, "tail -n 1 /home/sh.txt")
+check("tail -n 1", last_lines(emu, 2)[0] == "line three", str(last_lines(emu, 2)))
+enter(emu, "cp /home/sh.txt /home/sh2.txt")
+enter(emu, "mv /home/sh2.txt /home/sh3.txt")
+enter(emu, "ls /home | grep sh3")
+check("cp + mv + ls | grep", last_lines(emu, 2)[0].startswith("sh3.txt"), str(last_lines(emu, 2)))
+enter(emu, "hexdump /home/sh.txt 8")
+check("hexdump shows hex and ASCII", "6C 69 6E 65" in last_lines(emu, 2)[0], str(last_lines(emu, 2)))
+enter(emu, "rm /home/sh.txt")
+enter(emu, "rm /home/sh3.txt")
+
+# History (Up arrow)
+enter(emu, "echo HIST_OK")
+emu.cmd("press UP")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.2")
+check("Up arrow recalls previous command", last_lines(emu, 2)[0] == "HIST_OK", str(last_lines(emu, 3)))
+
+# Tab completion (2ND+SPACE)
+emu.cmd("type hexd")
+emu.cmd("press 2ND SPACE")
+emu.cmd("wait 0.1")
+tab_line = last_lines(emu, 1)[0]
+check("Tab completion completes applet name", tab_line == "> hexdump", repr(tab_line))
+emu.cmd("press DIAMOND C")
+emu.cmd("wait 0.1")
+
+# Direct V2X execution (./hello.v2x)
+emu.cmd("type ./hello.v2x direct")
+emu.cmd("press ENTER")
+emu.cmd("wait 0.4")
+check("direct ./hello.v2x execution works", "arg: direct" in last_lines(emu, 6), str(last_lines(emu, 6)))
 
 enter(emu, "off")
 emu.cmd("wait 1")
