@@ -99,9 +99,15 @@ static bool mapDirectKey(SDL_Keycode sym, KeyPos &out)
     }
 }
 
-static void updateTitle(SDL_Window *win, bool gray)
+static void updateTitle(SDL_Window *win, bool gray, bool sleeping)
 {
-    SDL_SetWindowTitle(win, gray ? "v200emu — TI Voyage 200 [GRAY]" : "v200emu — TI Voyage 200");
+    if (sleeping) {
+        SDL_SetWindowTitle(win, "v200emu — TI Voyage 200 [SLEEP — F12 to wake]");
+    } else if (gray) {
+        SDL_SetWindowTitle(win, "v200emu — TI Voyage 200 [GRAY]");
+    } else {
+        SDL_SetWindowTitle(win, "v200emu — TI Voyage 200");
+    }
 }
 
 } // namespace
@@ -230,6 +236,7 @@ int runGui(Machine &m, int scale, bool gray)
     uint64_t nextFrame = SDL_GetPerformanceCounter();
 
     bool running = true;
+    bool wasSleeping = false;
     SDL_Event e;
     while (running) {
         while (SDL_PollEvent(&e)) {
@@ -251,7 +258,7 @@ int runGui(Machine &m, int scale, bool gray)
                         }
                         if (sym == SDLK_g) {
                             gray = !gray;
-                            updateTitle(win, gray);
+                            updateTitle(win, gray, wasSleeping);
                         }
                         if (sym == SDLK_s) {
                             const char *out = "v200-shot.png";
@@ -345,6 +352,11 @@ int runGui(Machine &m, int scale, bool gray)
         // Render LCD to texture.
         int stride = m.bus.lcdStride();
         bool blank = m.bus.lcdBlank();
+        bool sleeping = m.bus.asic.sleeping || blank;
+        if (sleeping != wasSleeping) {
+            wasSleeping = sleeping;
+            updateTitle(win, gray, sleeping);
+        }
         for (int y = 0; y < Lcd::HEIGHT; y++) {
             uint32_t *row = pixels.data() + y * Lcd::WIDTH;
             for (int x = 0; x < Lcd::WIDTH; x++) {
